@@ -18,17 +18,17 @@
         <span>tripmate</span>
       </a>
       <nav class="top-actions" aria-label="页面操作">
-        <button class="icon-button" id="shareBtn" title="复制共享链接" aria-label="复制共享链接">↗</button>
-        <button class="avatar" title="成员头像">林</button>
+        <button class="outline-button" id="shareBtn">复制分工</button>
+        
       </nav>
     </header>
 
     <main id="top" class="page-wrap">
       <section class="trip-hero">
         <div class="hero-copy">
-          <div class="eyebrow"><span class="status-dot"></span> 共享旅行空间 · 2 位成员</div>
+          <div class="eyebrow"><span class="status-dot"></span> 行李清单 · <span id="memberCount"></span></div>
           <input class="trip-title-input" id="tripTitle" value="我的旅行" aria-label="旅行标题" />
-          <p class="hero-note">两个人的周末清单 · 共享码：<strong id="spaceCode">加载中</strong></p>
+          <p class="hero-note">这份清单保存在当前浏览器。复制分工后可以发到群里。</p>
           <div class="trip-meta"><label>◷ <input id="tripDate" value="出发日期" aria-label="出发日期" /></label><label>⌖ <input id="tripPlace" value="目的地" aria-label="目的地" /></label></div>
         </div>
         <div class="hero-stamp">
@@ -69,7 +69,7 @@
         <aside class="side-column">
           <section class="side-card people-card">
             <div class="card-title-row"><div><p class="kicker">THE CREW</p><h3>这趟一起去的人</h3></div><button class="more-btn" aria-label="更多成员">•••</button></div>
-            <div class="people-list" id="peopleList"><div class="empty-people">还没有成员，先添加同行的人吧</div></div><button class="outline-button" id="inviteBtn">＋ 邀请小伙伴</button>
+            <div class="people-list" id="peopleList"><div class="empty-people">还没有成员，先添加同行的人吧</div></div><button class="outline-button" id="inviteBtn">＋ 添加成员</button>
           </section>
 
           <section class="side-card mini-progress">
@@ -79,6 +79,7 @@
             <div class="progress-detail"><span><i class="legend coral-bg"></i>已完成 <b id="doneCount">9</b></span><span><i class="legend gray-bg"></i>待确认 <b id="todoCount">9</b></span></div>
           </section>
 
+          <section class="side-card"><h3>按人看分工</h3><div id="assignments"></div></section>
           <section class="side-card future-card">
             <div class="card-title-row"><div><p class="kicker">COMING NEXT</p><h3>接下来想一起做什么？</h3></div><span class="spark">✧</span></div>
             <button class="future-item"><span class="future-icon route">⌁</span><span><strong>规划路线</strong><small>把想去的地方串起来</small></span><em>→</em></button>
@@ -107,7 +108,7 @@
     </div>
   </div>
   <div class="toast" id="toast" role="status"></div>
-  <script src="app.js"></script>
+  <script src="app.js?v=crew1"></script>
 </body>
 </html>
 
