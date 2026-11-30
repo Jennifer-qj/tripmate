@@ -1,0 +1,10 @@
+CREATE TABLE tm_users (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, name TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE tm_trips (id TEXT PRIMARY KEY, owner TEXT NOT NULL, code TEXT NOT NULL UNIQUE, view_code TEXT NOT NULL UNIQUE, data TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);
+CREATE TABLE tm_members (id TEXT PRIMARY KEY, trip_id TEXT NOT NULL, user_id TEXT, name TEXT NOT NULL, role TEXT NOT NULL, joined_at TEXT NOT NULL);
+CREATE UNIQUE INDEX member_user ON tm_members(trip_id, user_id) WHERE user_id IS NOT NULL;
+CREATE TABLE tm_records (id TEXT PRIMARY KEY, trip_id TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL, author TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX records_trip ON tm_records(trip_id, deleted);
+CREATE TABLE tm_files (id TEXT PRIMARY KEY, trip_id TEXT NOT NULL, author TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE tm_posts (id TEXT PRIMARY KEY, author TEXT NOT NULL, author_name TEXT NOT NULL, data TEXT NOT NULL, hidden INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+CREATE TABLE tm_likes (post_id TEXT NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY(post_id,user_id));
+CREATE TABLE tm_reports (post_id TEXT NOT NULL, user_id TEXT NOT NULL, reason TEXT NOT NULL, PRIMARY KEY(post_id,user_id));

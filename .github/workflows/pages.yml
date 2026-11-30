@@ -18,10 +18,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - uses: actions/configure-pages@v5
+      - name: Check browser and server JavaScript
+        run: |
+          node --check app.js
+          node --check store.js
+          node --check server/worker.js
+          node --test tests/domain.test.mjs
+      - name: Prepare public assets
+        run: |
+          mkdir -p public-site
+          cp index.html styles.css app.js store.js shared.js config.js sw.js manifest.webmanifest public-site/
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: .
+          path: public-site
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
