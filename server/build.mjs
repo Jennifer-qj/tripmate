@@ -4,14 +4,20 @@ const root = path.resolve(import.meta.dirname, '..');
 const target = path.resolve(process.argv[2] || path.join(root, 'cloud'));
 const hosting = JSON.parse(fs.readFileSync(path.join(target, '.openai/hosting.json'), 'utf8'));
 const shared = fs.readFileSync(path.join(root, 'shared.js'), 'utf8');
-const worker = fs.readFileSync(path.join(root, 'server/worker.js'), 'utf8').replace(/^import .*?;\s*/, '');
+const integrations = fs.readFileSync(path.join(root,'server/integrations.js'),'utf8');
+const worker = fs.readFileSync(path.join(root, 'server/worker.js'), 'utf8').replace(/^import .*?;\s*/gm, '');
 for (const dir of ['dist/server', 'dist/.openai', 'drizzle/meta', 'worker']) fs.mkdirSync(path.join(target, dir), { recursive: true });
-fs.writeFileSync(path.join(target, 'worker/index.js'), shared + '\n' + worker);
-fs.writeFileSync(path.join(target, 'dist/server/index.js'), shared + '\n' + worker);
+fs.writeFileSync(path.join(target, 'worker/index.js'), shared + '\n' + integrations + '\n' + worker);
+fs.writeFileSync(path.join(target, 'dist/server/index.js'), shared + '\n' + integrations + '\n' + worker);
 fs.writeFileSync(path.join(target, 'dist/.openai/hosting.json'), JSON.stringify(hosting, null, 2));
 const sql = fs.readFileSync(path.join(root, 'server/schema.sql'), 'utf8').trim().replace(/;\n/g, ';\n--> statement-breakpoint\n');
 fs.writeFileSync(path.join(target, 'drizzle/0000_tripmate.sql'), sql);
-fs.writeFileSync(path.join(target, 'drizzle/meta/_journal.json'), JSON.stringify({ version: '7', dialect: 'sqlite', entries: [{ idx: 0, version: '6', when: 1796000000000, tag: '0000_tripmate', breakpoints: true }] }, null, 2));
+const entries = [{ idx: 0, version: '6', when: 1796000000000, tag: '0000_tripmate', breakpoints: true }];
+for (const [index,name] of fs.readdirSync(path.join(root,'server/migrations')).filter(name=>name.endsWith('.sql')).sort().entries()) {
+  fs.writeFileSync(path.join(target,'drizzle',name),fs.readFileSync(path.join(root,'server/migrations',name),'utf8').trim().replace(/;\n/g,';\n--> statement-breakpoint\n'));
+  entries.push({idx:index+1,version:'6',when:1796000000000+(index+1)*1000,tag:name.replace(/\.sql$/,''),breakpoints:true});
+}
+fs.writeFileSync(path.join(target, 'drizzle/meta/_journal.json'), JSON.stringify({ version: '7', dialect: 'sqlite', entries }, null, 2));
 fs.writeFileSync(path.join(target, 'package.json'), JSON.stringify({ name: 'tripmate-cloud', type: 'module', private: true }));
 fs.writeFileSync(path.join(target, '.gitignore'), 'dist/\nnode_modules/\n.env\n*.tar.gz\n');
 console.log('Cloud Worker built at ' + target);

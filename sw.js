@@ -1,5 +1,5 @@
-const CACHE = 'tripmate-shell-v3-1';
-const ASSETS = ['./', './index.html', './styles.css?v=3', './app.js?v=3', './store.js', './shared.js', './config.js', './manifest.webmanifest'];
+const CACHE = 'tripmate-shell-v4-1';
+const ASSETS = ['./', './index.html', './styles.css?v=4', './app.js?v=4', './store.js', './shared.js', './config.js', './manifest.webmanifest'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(ASSETS)).then(() => self.skipWaiting()));
 });
@@ -8,6 +8,7 @@ self.addEventListener('activate', event => {
 });
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
+  if (url.pathname.startsWith(new URL('./mobile/',self.location.href).pathname)) return;
   if (event.request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.includes('/api/')) return;
   // Invitations are handled by the app; no authenticated API response enters the shell cache.
   event.respondWith(fetch(event.request).then(response => {

@@ -1,0 +1,139 @@
+<template>
+  <view v-if="open" class="dialog-mask"
+    ><view class="dialog-card"
+      ><view class="row between"
+        ><text class="subtitle">{{ title }}</text
+        ><button @click="$emit('close')">关闭</button></view
+      >
+      <view v-for="field in fields" :key="field.key" class="field"
+        ><text class="field-label">{{ field.label }}</text>
+        <textarea
+          v-if="field.type === 'textarea'"
+          v-model="form[field.key]"
+          :aria-label="field.label"
+          :maxlength="10000"
+        />
+        <picker
+          v-else-if="field.type === 'select'"
+          :range="field.options"
+          range-key="label"
+          @change="form[field.key] = field.options[$event.detail.value].value"
+          ><view class="picker">{{ optionLabel(field) }}</view></picker
+        >
+        <picker
+          v-else-if="field.type === 'date' || field.type === 'time'"
+          :mode="field.type"
+          :value="form[field.key]"
+          @change="form[field.key] = $event.detail.value"
+          ><view class="picker">{{ form[field.key] || "请选择" }}</view></picker
+        >
+        <checkbox-group
+          v-else-if="field.type === 'checks'"
+          @change="form[field.key] = $event.detail.value"
+          ><label
+            v-for="option in field.options"
+            :key="option.value"
+            class="check"
+            ><checkbox
+              :value="option.value"
+              :checked="(form[field.key] || []).includes(option.value)"
+              color="#346b52"
+            />{{ option.label }}</label
+          ></checkbox-group
+        >
+        <input
+          v-else
+          v-model="form[field.key]"
+          :aria-label="field.label"
+          :password="field.type === 'password'"
+          :type="field.type === 'number' ? 'digit' : 'text'"
+          :maxlength="500"
+        />
+      </view>
+      <view v-if="attachment" class="field"
+        ><button @click="chooseAttachment">
+          {{
+            chosenFile
+              ? "更换附件 · " + chosenFile.name
+              : "选择" + (attachment === "photo" ? "照片" : "附件")
+          }}
+        </button></view
+      >
+      <text v-if="error" class="error">{{ error }}</text
+      ><button class="primary wide" :disabled="busy" @click="save">
+        {{ busy ? "正在保存…" : "保存" }}
+      </button>
+    </view></view
+  >
+</template>
+<script setup>
+import { reactive, ref, watch } from "vue";
+import { chooseFile } from "../files.js";
+const props = defineProps({
+  open: Boolean,
+  title: String,
+  fields: Array,
+  initial: Object,
+  attachment: String,
+  onSave: Function,
+});
+const emit = defineEmits(["close"]);
+const form = reactive({});
+const chosenFile = ref(null),
+  busy = ref(false),
+  error = ref("");
+watch(
+  () => props.open,
+  (value) => {
+    if (value) {
+      for (const key of Object.keys(form)) delete form[key];
+      Object.assign(form, JSON.parse(JSON.stringify(props.initial || {})));
+      chosenFile.value = null;
+      error.value = "";
+    }
+  },
+  { immediate: true },
+);
+function optionLabel(field) {
+  return (
+    field.options.find((o) => o.value === form[field.key])?.label || "请选择"
+  );
+}
+async function chooseAttachment() {
+  try {
+    chosenFile.value = await chooseFile(props.attachment === "photo");
+  } catch (e) {
+    error.value = e.message || "未选择附件";
+  }
+}
+async function save() {
+  busy.value = true;
+  error.value = "";
+  try {
+    for (const field of props.fields) {
+      if (field.required && !String(form[field.key] || "").trim())
+        throw Error("请填写" + field.label);
+    }
+    await props.onSave({ ...form }, chosenFile.value);
+    emit("close");
+  } catch (e) {
+    error.value = e.message;
+  } finally {
+    busy.value = false;
+  }
+}
+</script>
+<style scoped>
+.check {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 8px 0;
+}
+.error {
+  display: block;
+  color: #a74635;
+  margin-bottom: 14px;
+  line-height: 1.7;
+}
+</style>

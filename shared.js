@@ -59,3 +59,31 @@ export function mergePatch(value, patch) {
   }
   return result;
 }
+
+export function packingSuggestions(trip, records, weather) {
+  const existing = new Set(records.filter(r => r.kind === 'item').map(r => r.data.name));
+  const recommendations = ['身份证', '充电器', '个人常用药'];
+  if (trip.endDate > trip.startDate) recommendations.push('换洗衣物');
+  if (weather?.daily?.precipitation_probability_max?.some(n => n >= 50)) recommendations.push('雨伞');
+  return recommendations.filter(name => !existing.has(name));
+}
+
+// A predictable draft from the user's ordered places. Travel times are not inferred.
+export function scheduleDraft(trip, records) {
+  const places = records.filter(r => r.kind === 'place').map(r => r.data).sort((a,b) => (a.order || 0) - (b.order || 0));
+  if (!trip.startDate || !places.length) return [];
+  const start = new Date(trip.startDate + 'T12:00:00Z');
+  if (Number.isNaN(start.getTime())) return [];
+  const end = new Date((trip.endDate || trip.startDate) + 'T12:00:00Z');
+  const days = Math.max(1, Math.min(30, Math.round((end - start) / 86400000) + 1));
+  const perDay = trip.style === 'active' ? 5 : 3;
+  return places.slice(0, days * perDay).map((place, index) => {
+    const day = new Date(start.getTime() + Math.floor(index / perDay) * 86400000);
+    return {
+      title: place.name, place: place.address || place.name,
+      date: day.toISOString().slice(0,10), time: String(9 + (index % perDay) * 2).padStart(2,'0') + ':00',
+      type: ({'美食':'美食','住宿':'住宿','交通':'交通'})[place.category] || '游玩',
+      note: '按地点顺序生成的草案，请确认营业时间与交通耗时。', done: false
+    };
+  });
+}

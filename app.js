@@ -1,5 +1,5 @@
 import * as store from './store.js';
-import { uid, categoryTemplates, settlement } from './shared.js';
+import { uid, categoryTemplates, settlement, packingSuggestions, scheduleDraft } from './shared.js';
 
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[c]);
@@ -19,6 +19,7 @@ const nav = page => { closeDialogs(); location.hash = page; if (route() === page
 const route = () => location.hash.slice(1).split('?')[0] || 'home';
 let filter = 'all', filterMember = '', posts = [], weather = null, parseResult = null;
 let toastTimer, formSave, queueView = false;
+let capabilities = null;
 const aiHistory = [];
 const features = [
   ['chat','群聊','☏'], ['ai','AI 助手','AI'], ['route','路线','⌁'], ['parse','拆攻略','↗'],
@@ -58,7 +59,7 @@ $('#editor').onsubmit = async event => {
   finally { submit.disabled = false; }
 };
 function setConnection() {
-  $('#connection').textContent = !store.state ? '旅行空间' : store.isLocal() ? '本机保存' : store.conflict ? '有修改待确认' : store.pending().length ? `${store.pending().length} 项待同步` : navigator.onLine ? '云端已连接' : '离线可查看';
+  $('#connection').textContent = !store.state ? '旅行空间' : store.isLocal() ? '本机保存' : store.conflict || store.syncIssue ? '有修改待确认' : store.pending().length ? `${store.pending().length} 项待同步` : navigator.onLine ? '云端已连接' : '离线可查看';
 }
 function render() {
   setConnection();
@@ -66,7 +67,7 @@ function render() {
   if (!store.state) { welcome(); return; }
   const pages = { home, list: packing, route: places, money: ledger, chat, note: () => writings('note'), diary: () => writings('diary'), remind: reminders, vault, memory, foot: footprints, fav: favorites, square, me, parse: parsePage };
   document.body.classList.toggle('read-only', !store.writable());
-  const banner = store.conflict ? `<div class="notice conflict">同行人也修改了同一条内容，当前改动已保留。${button('keepMine', '保留我的修改')}${button('useCloud', '采用云端内容')}</div>` : '';
+  const banner = store.conflict ? `<div class="notice conflict">同行人已修改或删除这条内容，当前改动已保留。${store.conflict.error.record ? button('keepMine', '保留我的修改') : ''}${button('useCloud', '采用云端内容')}</div>` : store.syncIssue ? `<div class="notice warning">${esc(store.syncIssue.error.message)}。这条改动仍保存在本机。${button('retrySync','重试同步')}${button('discardSync','撤销这条改动')}</div>` : '';
   $('#app').innerHTML = banner + (pages[route()] || home)();
 }
 function welcome() {
@@ -209,7 +210,7 @@ function square() {
 function me() {
   const member = store.state.self;
   return heading('我的旅行空间','每一次出发，都有迹可循。') +
-    `<section class="card"><div class="profile"><div class="profile-avatar">${esc(member.name[0])}</div><div><h2>${esc(member.name)}</h2><p class="form-hint">${store.isLocal()?'当前行程保存在此设备':'已加入云端行程'}</p></div></div><div class="menu-grid">${features.filter(f=>['foot','fav','diary','memory','remind','vault'].includes(f[0])).map(([key,label,icon])=>`<button data-act="go-${key}"><span>${icon}</span>${label}</button>`).join('')}</div></section><section class="card" style="margin-top:22px"><h2>行程与数据</h2><div class="actions" style="margin-top:18px">${button('members','同行人和权限')}${button('trips','切换行程')}${button('create','新建云端行程')}${button('duplicate','复制本次清单新建行程')}${button('backup','导出备份')}${button('restore','恢复备份')}${store.isLocal()?button('publish','上传为云端行程'):button('sync','立即同步')}</div><p class="form-hint" style="margin-top:18px">离线时可查看已打开的行程，编辑会等待联网后同步。证件附件需先在本设备打开一次。</p>${legacyChoices()}</section>`;
+    `<section class="card"><div class="profile"><div class="profile-avatar">${esc(member.name[0])}</div><div><h2>${esc(member.name)}</h2><p class="form-hint">${store.isLocal()?'当前行程保存在此设备':'已加入云端行程'}</p></div></div><div class="menu-grid">${features.filter(f=>['foot','fav','diary','memory','remind','vault'].includes(f[0])).map(([key,label,icon])=>`<button data-act="go-${key}"><span>${icon}</span>${label}</button>`).join('')}</div></section><section class="card" style="margin-top:22px"><h2>行程与数据</h2><div class="actions" style="margin-top:18px">${button('mobilePreview','小程序界面预览')}${button('members','同行人和权限')}${button('trips','切换行程')}${button('create','新建云端行程')}${button('duplicate','复制本次清单新建行程')}${button('backup','导出备份')}${button('restore','恢复备份')}${store.isLocal()?button('publish','上传为云端行程'):button('sync','立即同步')}</div><p class="form-hint" style="margin-top:18px">离线时可查看已打开的行程，编辑会等待联网后同步。证件附件需先在本设备打开一次。</p>${legacyChoices()}</section>`;
 }
 function parsePage() {
   return heading('拆解旅行攻略','粘贴攻略正文或上传截图，再选择要加入路线的地点。') +
@@ -250,7 +251,7 @@ function editRecord(kind, id = '', defaults = {}) {
       if (value.lat || value.lng) {
         value.lat=Number(value.lat);value.lng=Number(value.lng);
         if (!Number.isFinite(value.lat)||!Number.isFinite(value.lng)||Math.abs(value.lat)>90||Math.abs(value.lng)>180) throw Error('请填写有效坐标');
-      } else { delete value.lat;delete value.lng; }
+      } else { value.lat=id?null:undefined;value.lng=id?null:undefined; }
       value.order = original.order ?? store.list('place').length;
       return value;
     };
@@ -400,7 +401,8 @@ async function askAI(question) {
   finally {form.querySelector('button').disabled=false;renderAI();}
 }
 function renderAI() {
-  $('#aiMessages').innerHTML=aiHistory.map(m=>`<div class="ai-entry ${m.role}">${esc(m.text)}</div>`).join('')||'<p class="form-hint">可以问清单遗漏、现有安排和共同花费。AI 使用当前行程作为参考。</p>';
+  const status = capabilities && !capabilities.ai ? '<p class="notice">AI 问答等待模型服务配置。下方行程工具可直接使用。</p>' : '<p class="form-hint">AI 问答会参考当前行程，生成结果请核对。</p>';
+  $('#aiMessages').innerHTML=status+aiHistory.map(m=>`<div class="ai-entry ${m.role}">${esc(m.text)}</div>`).join('');
   $('#aiMessages').scrollTop=$('#aiMessages').scrollHeight;
 }
 $('#aiForm').onsubmit=e=>{e.preventDefault();const q=$('#aiQuestion').value.trim();if(q){$('#aiQuestion').value='';askAI(q);}};
@@ -438,13 +440,25 @@ async function clipboard(value) {
   catch{showForm('复制内容',field('copy','内容','textarea',value),null);}
 }
 function missingItems() {
-  const names=new Set(store.list('item').map(i=>i.name));
-  const suggestions=['身份证','充电器','个人常用药'];
-  const trip=store.state.trip.data;
-  if(trip.startDate&&trip.endDate&&trip.endDate>trip.startDate)suggestions.push('换洗衣物');
-  if(weather&&Math.max(...weather.daily.precipitation_probability_max)>=50)suggestions.push('雨伞');
-  const missing=suggestions.filter(n=>!names.has(n));
+  const missing=packingSuggestions(store.state.trip.data,store.state.records,weather);
   showForm('清单查漏',`<p class="form-hint">根据常用物品、旅行天数和已查询的天气检查。可以按自己的需要选择。</p>${missing.length?field('names','建议补充','checks',missing,missing.map(n=>[n,n])):empty('常用项目已经列上了')}`,missing.length?async f=>{for(const name of f.getAll('names'))await store.add('item',{name,category:'其他类',type:'everyone',per:{},status:'todo',assignee:'',note:''});}:null,'加入清单');
+}
+function toolBudget() {
+  if (!store.state) throw Error('请先创建或加入一次旅行');
+  const expenses=store.list('expense');
+  const total=expenses.reduce((sum,e)=>sum+e.amountCents,0);
+  const result=settlement(store.state.members,expenses);
+  const lines=result.transfers.map(t=>name(t.from)+' 给 '+name(t.to)+' '+money(t.amount));
+  aiHistory.push({role:'tool',text:'账本计算结果\n共同花费 '+money(total)+'，共 '+expenses.length+' 笔。\n'+(lines.join('\n')||'目前无需互相补款。')});
+  renderAI();
+}
+function previewSchedule() {
+  if (!store.state) throw Error('请先创建或加入一次旅行');
+  const draft=scheduleDraft(store.state.trip.data,store.state.records);
+  if (!draft.length) throw Error('请先填写出发日期，并在路线中加入想去的地点');
+  const existing=store.list('event');
+  const fresh=draft.filter(e=>!existing.some(old=>old.title===e.title&&old.date===e.date));
+  showForm('按地点顺序生成的行程草案','<p class="form-hint">这是根据已填地点与出行节奏生成的时间安排，尚未计算真实交通耗时和营业时间，请确认后加入。</p>'+draft.map(e=>`<div class="list-row"><strong>${esc(e.date)} ${esc(e.time)}</strong><p>${esc(e.title)}</p><small>${esc(e.place)}</small></div>`).join(''),store.writable()&&fresh.length?async()=>{for(const event of fresh)await store.add('event',event);toast('已加入 '+fresh.length+' 条安排');}:null,'加入时间线');
 }
 async function exportMemory() {
   const article=$('#memoryContent').cloneNode(true);
@@ -480,6 +494,7 @@ function tripSettings() {
 }
 
 const actions = {
+  mobilePreview:()=>location.assign('./mobile/'),
   create:()=>tripForm(false),createLocal:()=>tripForm(true),join:()=>joinForm(),
   openTrip:async id=>{await store.loadTrip(id);nav('home');},
   trips:()=>showForm('我的行程',tripChoices()+button('create','新建云端行程','','button')+button('createLocal','新建本机行程')+button('join','输入邀请码'),null),
@@ -492,6 +507,8 @@ const actions = {
   roleMember:async id=>{const m=store.state.members.find(m=>m.id===id);await store.memberAction('PATCH',{role:m.role==='viewer'?'editor':'viewer'},id);showMembers();},
   publish:async()=>{closeDialogs();toast('正在上传行程…');await store.publishLocal();toast('已上传为云端行程');render();},
   sync:()=>store.sync(),keepMine:()=>store.resolveConflict(true),useCloud:()=>store.resolveConflict(false),
+  retrySync:()=>store.resolveSyncIssue(false),discardSync:()=>store.resolveSyncIssue(true),
+  toolBudget,previewSchedule,
   copyInvite:()=>clipboard('一起填写旅行安排：'+location.origin+location.pathname+'?trip='+store.state.trip.code+'\n邀请码 '+store.state.trip.code),
   copyViewInvite:()=>clipboard('查看旅行安排：'+location.origin+location.pathname+'?trip='+store.state.trip.view_code+'\n只读邀请码 '+store.state.trip.view_code),
   rotateInvite:async()=>{if(confirm('更换邀请码后，旧邀请链接将失效，已经加入的成员仍保留访问权限。是否继续？')){await store.refreshInvites();invite();}},
@@ -659,6 +676,7 @@ setInterval(()=>{
   }
 },15000);
 async function start() {
+  store.request('/health').then(result=>{capabilities=result;}).catch(()=>{});
   const code=new URLSearchParams(location.search).get('trip');
   if(code){welcome();joinForm(code);return;}
   const last=localStorage.getItem('tripmate.v3.last');

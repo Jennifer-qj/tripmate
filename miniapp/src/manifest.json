@@ -1,0 +1,20 @@
+{
+  "name": "Tripmate 一起去玩",
+  "appid": "",
+  "versionName": "0.4.0",
+  "versionCode": 40,
+  "vueVersion": "3",
+  "mp-weixin": {
+    "appid": "",
+    "setting": { "urlCheck": true, "es6": true, "minified": true },
+    "usingComponents": true,
+    "permission": {
+      "scope.userLocation": { "desc": "用于将你选择的位置加入旅行路线或随记" }
+    },
+    "requiredPrivateInfos": ["getLocation", "chooseLocation"]
+  },
+  "h5": {
+    "router": { "mode": "hash", "base": "/tripmate/mobile/" },
+    "title": "Tripmate 小程序界面"
+  }
+}

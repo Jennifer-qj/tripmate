@@ -12,6 +12,16 @@ sqlite.exec('PRAGMA journal_mode=WAL');
 if (!sqlite.prepare("SELECT name FROM sqlite_master WHERE name='tm_users'").get()) {
   sqlite.exec(fs.readFileSync(path.join(root, 'server/schema.sql'), 'utf8'));
 }
+sqlite.exec('CREATE TABLE IF NOT EXISTS tm_local_migrations (name TEXT PRIMARY KEY)');
+for (const name of fs.readdirSync(path.join(root,'server/migrations')).filter(name=>name.endsWith('.sql')).sort()) {
+  if (sqlite.prepare('SELECT name FROM tm_local_migrations WHERE name=?').get(name)) continue;
+  sqlite.exec('BEGIN IMMEDIATE');
+  try {
+    sqlite.exec(fs.readFileSync(path.join(root,'server/migrations',name),'utf8'));
+    sqlite.prepare('INSERT INTO tm_local_migrations VALUES(?)').run(name);
+    sqlite.exec('COMMIT');
+  } catch (error) { sqlite.exec('ROLLBACK'); throw error; }
+}
 function statement(sql, args = []) {
   return {
     bind(...next) { return statement(sql, next); },
@@ -41,11 +51,21 @@ const BUCKET = {
   async get(key) { return fs.existsSync(filePath(key)) ? { body: fs.readFileSync(filePath(key)) } : null; },
   async delete(key) { fs.rmSync(filePath(key), { force: true }); }
 };
-const mimeTypes = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.webmanifest': 'application/manifest+json' };
+const mimeTypes = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.json':'application/json', '.webmanifest': 'application/manifest+json', '.png':'image/png', '.svg':'image/svg+xml', '.woff2':'font/woff2' };
 const assets = new Set(['index.html', 'styles.css', 'app.js', 'shared.js', 'store.js', 'config.js', 'sw.js', 'manifest.webmanifest']);
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
+    const mobilePrefix = ['/tripmate/mobile/', '/mobile/'].find(prefix=>url.pathname.startsWith(prefix));
+    if (mobilePrefix) {
+      const buildRoot = path.join(root,'miniapp/dist/build/h5');
+      const filename = path.resolve(buildRoot,url.pathname.slice(mobilePrefix.length)||'index.html');
+      const relative = path.relative(buildRoot,filename);
+      if (relative.startsWith('..') || path.isAbsolute(relative) || !fs.existsSync(filename) || !fs.statSync(filename).isFile()) { res.writeHead(404).end(); return; }
+      res.writeHead(200,{'Content-Type':mimeTypes[path.extname(filename)]||'application/octet-stream','Cache-Control':'no-cache'});
+      res.end(fs.readFileSync(filename));
+      return;
+    }
     if (url.pathname.startsWith('/api/')) {
       const chunks = [];
       let total = 0;

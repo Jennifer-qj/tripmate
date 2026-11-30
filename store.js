@@ -11,21 +11,22 @@ let saving = false;
 let uploadFile;
 export const onFileUpload = callback => { uploadFile = callback; };
 export let conflict = null;
+export let syncIssue = null;
 export const onChange = handler => { changed = handler; };
 export const identity = () => auth?.user;
 export const isLocal = () => Boolean(state?.local);
 export const pending = () => read('tripmate.v3.queue', []).filter(op => op.tripId === state?.trip.id);
-export const writable = () => state?.self.role !== 'viewer';
+export const writable = () => Boolean(state && state.self.role !== 'viewer');
 export const list = kind => (state?.records || []).filter(r => r.kind === kind).map(r => ({ ...r.data, id: r.id, version: r.version, author: r.author }));
 export const trips = () => read('tripmate.v3.trips', []);
 
 export async function request(path, method = 'GET', data, raw = false) {
   const headers = { ...(auth ? { Authorization: 'Bearer ' + auth.token } : {}) };
   if (data && !raw) headers['Content-Type'] = 'application/json';
-  if (raw) Object.assign(headers, data.headers);
+  if (raw && data?.headers) Object.assign(headers, data.headers);
   let response;
   try {
-    response = await fetch(API_BASE + '/api' + path, { method, headers, body: raw ? data.body : data ? JSON.stringify(data) : undefined, signal: AbortSignal.timeout(55_000) });
+    response = await fetch(API_BASE + '/api' + path, { method, headers, body: raw ? data?.body : data ? JSON.stringify(data) : undefined, signal: AbortSignal.timeout(55_000) });
   } catch { throw Object.assign(Error('云端暂时无法连接，改动会保存在本机等待重试'), { offline: true }); }
   const result = raw && method === 'GET' && response.ok ? await response.blob() : await response.json().catch(() => ({ error: '云端服务等待访问授权，暂时无法连接' }));
   if (!response.ok) throw Object.assign(Error(result.error), { status: response.status, record: result.record });
@@ -46,6 +47,8 @@ function cache() {
   localStorage.setItem('tripmate.v3.last', state.trip.id);
 }
 export async function loadTrip(id) {
+  conflict = null;
+  syncIssue = null;
   state = read('tripmate.v3.cache.' + id, null);
   if (!state) state = await request('/trips/' + id);
   cache();
@@ -60,6 +63,8 @@ export async function createTrip(data, local = false, records) {
     await signIn(data.nickname);
     state = await request('/trips', 'POST', { ...data, records });
   }
+  conflict = null;
+  syncIssue = null;
   cache();
   changed();
   return state;
@@ -67,6 +72,8 @@ export async function createTrip(data, local = false, records) {
 export async function joinTrip(code, name) {
   await signIn(name);
   state = await request('/join', 'POST', { code });
+  conflict = null;
+  syncIssue = null;
   cache(); changed();
 }
 function apply(op, target = state) {
@@ -78,6 +85,7 @@ function apply(op, target = state) {
 async function mutate(op) {
   if (!writable()) throw Error('当前邀请为只读权限');
   op.tripId = state.trip.id;
+  op.opId = uid();
   apply(op);
   if (!state.local) {
     const queue = read('tripmate.v3.queue', []);
@@ -96,26 +104,34 @@ export const remove = id => {
   return mutate({ method: 'DELETE', id, version: r.version });
 };
 export async function sync() {
-  if (!state || state.local || saving || conflict || !navigator.onLine) return;
+  if (!state || state.local || saving || conflict || syncIssue || !navigator.onLine) return;
+  const tripId = state.trip.id;
   saving = true;
   try {
-    for (const op of pending()) {
+    let completed = 0;
+    while (state?.trip.id === tripId && pending().length && completed < 100) {
+      const op = pending()[0];
       const result = await request('/trips/' + op.tripId + '/records' + (op.method === 'POST' ? '' : '/' + op.id), op.method, op);
       const queue = read('tripmate.v3.queue', []);
-      const index = queue.findIndex(q => q === op || (q.id === op.id && q.method === op.method));
+      const index = queue.findIndex(q => op.opId ? q.opId === op.opId : q.tripId === op.tripId && q.id === op.id && q.method === op.method);
       if (index >= 0) queue.splice(index, 1);
       // Later changes to the same record depend on this acknowledged version.
       const next = queue.find(q => q.id === op.id && q.tripId === op.tripId);
       if (next) next.version = result.record.version;
       write('tripmate.v3.queue', queue);
+      completed++;
     }
-    const remote = await request('/trips/' + state.trip.id);
+    if (state?.trip.id !== tripId) return;
+    const remote = await request('/trips/' + tripId);
+    if (state?.trip.id !== tripId) return;
     pending().forEach(op => apply(op, remote));
     state = remote;
     cache();
     localStorage.setItem('tripmate.v3.synced', new Date().toISOString());
   } catch (error) {
+    if (state?.trip.id !== tripId) return;
     if (error.status === 409) conflict = { error, op: pending()[0] };
+    else if (error.status >= 400 && error.status < 500 && pending().length) syncIssue = { error, op: pending()[0] };
     else if (!error.offline) throw error;
   } finally { saving = false; changed(); }
 }
@@ -124,9 +140,20 @@ export async function resolveConflict(keepMine) {
   const { op, error } = conflict;
   const queue = read('tripmate.v3.queue', []);
   const index = queue.findIndex(q => q.tripId === op.tripId && q.id === op.id);
-  if (keepMine && error.record) queue[index].version = error.record.version;
-  else queue.splice(index, 1);
+  if (index >= 0) {
+    if (keepMine && error.record) queue[index].version = error.record.version;
+    else queue.splice(index, 1);
+  }
   write('tripmate.v3.queue', queue); conflict = null;
+  await sync();
+}
+export async function resolveSyncIssue(discard) {
+  if (!syncIssue) return;
+  if (discard) {
+    const op = syncIssue.op;
+    write('tripmate.v3.queue', read('tripmate.v3.queue', []).filter(q => !(q.tripId === op.tripId && q.id === op.id)));
+  }
+  syncIssue = null;
   await sync();
 }
 export async function settings(patch) {

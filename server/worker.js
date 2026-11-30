@@ -1,4 +1,5 @@
 import { collections, initialRecords, uid, mergePatch } from '../shared.js';
+import { exchangeWechatCode, moderateText } from './integrations.js';
 
 class HttpError extends Error {
   constructor(status, message, extra = {}) { super(message); this.status = status; this.extra = extra; }
@@ -20,7 +21,9 @@ async function body(request) {
 async function user(request, db) {
   const bearer = request.headers.get('authorization')?.replace(/^Bearer /, '');
   check(bearer && bearer.length >= 30, '请重新进入旅行空间', 401);
-  const current = await one(db, 'SELECT id,name FROM tm_users WHERE token_hash=?', await hash(bearer));
+  const tokenHash = await hash(bearer);
+  const current = await one(db, 'SELECT u.id,u.name FROM tm_users u JOIN tm_sessions s ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?', tokenHash, date())
+    || await one(db, 'SELECT id,name FROM tm_users WHERE token_hash=?', tokenHash);
   check(current, '当前身份已过期，请重新进入', 401);
   return current;
 }
@@ -50,17 +53,46 @@ async function snapshot(db, tripId, current) {
 
 async function api(request, env, url) {
   const db = env.DB;
-  if (url.pathname === '/api/health') return { ok: true, storage: Boolean(db), ai: Boolean(env.OPENAI_API_KEY), version: '0.3.0' };
+  if (url.pathname === '/api/health') return { ok: true, storage: Boolean(db), ai: Boolean(env.OPENAI_API_KEY), wechat: Boolean(env.WECHAT_APP_ID && env.WECHAT_APP_SECRET), moderation: env.MODERATION_PROVIDER || 'manual', version: '0.4.0' };
   check(db, '云端存储尚未绑定', 503);
   const parts = url.pathname.split('/').filter(Boolean).slice(1);
-  if (parts[0] === 'session' && request.method === 'POST') {
+  if (parts[0] === 'session' && parts[1] === 'wechat' && request.method === 'POST') {
+    const data = await body(request), openid = await exchangeWechatCode(env, data.code);
+    const existing = await one(db,'SELECT user_id FROM tm_identities WHERE provider=? AND subject=?','wechat:'+env.WECHAT_APP_ID,openid);
+    let userId = existing?.user_id;
+    if (!userId) {
+      const guest = request.headers.has('authorization') ? await user(request,db) : null;
+      userId = guest?.id || uid();
+      const name = text(data.name,30) || guest?.name || '旅行者';
+      await db.batch([
+        db.prepare('INSERT OR IGNORE INTO tm_users VALUES(?,?,?,?)').bind(userId,await hash(uid()+uid()),name,date()),
+        db.prepare('INSERT OR IGNORE INTO tm_identities VALUES(?,?,?)').bind('wechat:'+env.WECHAT_APP_ID,openid,userId)
+      ]);
+      userId = (await one(db,'SELECT user_id FROM tm_identities WHERE provider=? AND subject=?','wechat:'+env.WECHAT_APP_ID,openid)).user_id;
+    }
+    const token = uid()+uid();
+    await db.prepare('INSERT INTO tm_sessions VALUES(?,?,?,?)').bind(await hash(token),userId,new Date(Date.now()+30*86400000).toISOString(),date()).run();
+    return {token,user:await one(db,'SELECT id,name FROM tm_users WHERE id=?',userId)};
+  }
+  if (parts[0] === 'session' && parts.length === 1 && request.method === 'POST') {
     const data = await body(request);
     const token = uid() + uid();
     const id = uid(), name = text(data.name, 30) || '旅行者';
-    await db.prepare('INSERT INTO tm_users VALUES(?,?,?,?)').bind(id, await hash(token), name, date()).run();
+    await db.batch([
+      db.prepare('INSERT INTO tm_users VALUES(?,?,?,?)').bind(id, await hash(uid()+uid()), name, date()),
+      db.prepare('INSERT INTO tm_sessions VALUES(?,?,?,?)').bind(await hash(token),id,new Date(Date.now()+30*86400000).toISOString(),date())
+    ]);
     return { token, user: { id, name } };
   }
   const current = await user(request, db);
+  if (parts[0] === 'session' && parts[1] === 'logout' && request.method === 'POST') {
+    const tokenHash = await hash(request.headers.get('authorization').replace(/^Bearer /,''));
+    await db.batch([
+      db.prepare('DELETE FROM tm_sessions WHERE token_hash=?').bind(tokenHash),
+      db.prepare('UPDATE tm_users SET token_hash=? WHERE id=? AND token_hash=?').bind(await hash(uid()+uid()),current.id,tokenHash)
+    ]);
+    return {ok:true};
+  }
   if (parts[0] === 'profile' && request.method === 'PATCH') {
     const data = await body(request), name = text(data.name, 30);
     check(name, '请输入昵称');
@@ -108,7 +140,7 @@ async function api(request, env, url) {
   }
   if (parts[0] === 'posts') {
     if (parts.length === 1 && request.method === 'GET') {
-      const posts = await many(db, 'SELECT p.*, (SELECT COUNT(*) FROM tm_likes l WHERE l.post_id=p.id) likes, EXISTS(SELECT 1 FROM tm_likes l WHERE l.post_id=p.id AND l.user_id=?) liked FROM tm_posts p WHERE hidden=0 ORDER BY created_at DESC LIMIT 80', current.id);
+      const posts = await many(db, "SELECT p.*, (SELECT COUNT(*) FROM tm_likes l WHERE l.post_id=p.id) likes, EXISTS(SELECT 1 FROM tm_likes l WHERE l.post_id=p.id AND l.user_id=?) liked FROM tm_posts p WHERE hidden=0 OR (author=? AND json_extract(data,'$.moderation.status')='review') ORDER BY created_at DESC LIMIT 80", current.id,current.id);
       return { posts: posts.map(record) };
     }
     if (parts.length === 1 && request.method === 'POST') {
@@ -120,12 +152,15 @@ async function api(request, env, url) {
         await member(db, data.tripId, current.id);
         route = (await many(db, 'SELECT data FROM tm_records WHERE trip_id=? AND kind=? AND deleted=0', data.tripId, 'place')).map(r => JSON.parse(r.data));
       }
-      const post = { title: text(data.title), text: text(data.text, 10_000), place: text(data.place), route };
-      await db.prepare('INSERT INTO tm_posts VALUES(?,?,?,?,0,?)').bind(id, current.id, current.name, JSON.stringify(post), date()).run();
-      return { id };
+      const identity = await one(db,'SELECT subject FROM tm_identities WHERE provider=? AND user_id=?','wechat:'+env.WECHAT_APP_ID,current.id);
+      const moderation = await moderateText(env,text(data.title)+'\n'+text(data.text,10000),identity?.subject);
+      check(moderation.status !== 'reject','这段内容未通过文字审核，请修改后再发布',422);
+      const post = { title: text(data.title), text: text(data.text, 10_000), place: text(data.place), route, moderation };
+      await db.prepare('INSERT INTO tm_posts VALUES(?,?,?,?,?,?)').bind(id, current.id, current.name, JSON.stringify(post), moderation.status==='review'?1:0, date()).run();
+      return { id, pending: moderation.status==='review' };
     }
-    const post = await one(db, 'SELECT * FROM tm_posts WHERE id=? AND hidden=0', parts[1]);
-    check(post, '帖子不存在', 404);
+    const post = await one(db, 'SELECT * FROM tm_posts WHERE id=?', parts[1]);
+    check(post && (!post.hidden || (request.method==='DELETE' && post.author===current.id)), '帖子不存在', 404);
     if (parts[2] === 'like' && request.method === 'POST') {
       const liked = await one(db, 'SELECT 1 FROM tm_likes WHERE post_id=? AND user_id=?', post.id, current.id);
       await db.prepare(liked ? 'DELETE FROM tm_likes WHERE post_id=? AND user_id=?' : 'INSERT INTO tm_likes VALUES(?,?)').bind(post.id, current.id).run();
@@ -222,7 +257,7 @@ async function api(request, env, url) {
       check(ids.includes(next.payBy) && next.participants.every(id => ids.includes(id)), '账目包含无效成员');
     }
     const result = await db.prepare('UPDATE tm_records SET data=?,version=version+1,updated_at=?,deleted=? WHERE id=? AND trip_id=? AND version=? AND deleted=0').bind(JSON.stringify(next), date(), request.method === 'DELETE' ? 1 : 0, row.id, tripId, data.version).run();
-    if (!result.meta.changes) throw new HttpError(409, '同行人已修改这条内容，请选择保留哪一份', { record: record(row) });
+    if (!result.meta.changes) throw new HttpError(409, '同行人已修改这条内容，请选择保留哪一份', { record: record(await one(db,'SELECT * FROM tm_records WHERE id=? AND trip_id=?',row.id,tripId)) });
     return { record: record(await one(db, 'SELECT * FROM tm_records WHERE id=?', row.id)) };
   }
   if (parts[2] === 'files') {

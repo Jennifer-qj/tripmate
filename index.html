@@ -7,7 +7,7 @@
 <meta name="description" content="和同行的人一起安排旅行，整理行李、路线、账本与路上的回忆。">
 <title>Tripmate · 一起去玩</title>
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="styles.css?v=3">
+<link rel="stylesheet" href="styles.css?v=4">
 </head>
 <body>
 <header class="topbar">
@@ -21,8 +21,8 @@
 <button class="ai-fab" data-act="ai" aria-label="打开 AI 旅行助手">AI<span>旅行助手</span></button>
 <dialog id="modal"><form id="editor"><div class="dialog-heading"><h2 id="editorTitle"></h2><button type="button" class="icon-button" data-act="close" aria-label="关闭">×</button></div><div id="editorFields"></div><p id="formError" class="error" role="alert"></p><button type="submit" class="button wide" id="editorSave">保存</button></form></dialog>
 <dialog id="functionPanel" class="sheet"><div class="dialog-heading"><h2>这趟旅行，想做什么？</h2><button data-act="close" class="icon-button" aria-label="关闭">×</button></div><div class="function-grid" id="functionGrid"></div></dialog>
-<aside id="aiDrawer" class="ai-drawer" aria-label="AI 旅行助手" hidden><div class="dialog-heading"><div><small>带着这趟行程一起想</small><h2>旅行助手</h2></div><button data-act="closeAI" class="icon-button" aria-label="关闭助手">×</button></div><div class="suggestions"><button data-question="帮我们检查清单遗漏">检查遗漏</button><button data-question="根据现有地点和出行节奏，给一天安排建议">安排一天</button><button data-question="如果下雨，我们有哪些备选安排？">下雨备选</button><button data-question="总结当前花费与AA情况">看看花费</button></div><div id="aiMessages" class="ai-messages" aria-live="polite"></div><form id="aiForm"><label for="aiQuestion">问问这趟旅行</label><div class="composer"><textarea id="aiQuestion" required rows="2" placeholder="比如：两天一夜还漏带什么？"></textarea><button class="button">发送</button></div></form></aside>
+<aside id="aiDrawer" class="ai-drawer" aria-label="AI 旅行助手" hidden><div class="dialog-heading"><div><small>带着这趟行程一起想</small><h2>旅行助手</h2></div><button data-act="closeAI" class="icon-button" aria-label="关闭助手">×</button></div><div class="suggestions"><button data-act="checkMissing">清单查漏</button><button data-act="previewSchedule">生成行程草案</button><button data-question="如果下雨，我们有哪些备选安排？">下雨备选</button><button data-act="toolBudget">计算分账</button></div><div id="aiMessages" class="ai-messages" aria-live="polite"></div><form id="aiForm"><label for="aiQuestion">问问这趟旅行</label><div class="composer"><textarea id="aiQuestion" required rows="2" placeholder="比如：两天一夜还漏带什么？"></textarea><button class="button">发送</button></div></form></aside>
 <div id="toast" class="toast" role="status"></div>
-<script type="module" src="app.js?v=3"></script>
+<script type="module" src="app.js?v=4"></script>
 </body>
 </html>

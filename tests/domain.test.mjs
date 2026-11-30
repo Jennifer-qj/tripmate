@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { settlement, mergePatch, initialRecords } from '../shared.js';
+import { settlement, mergePatch, initialRecords, scheduleDraft } from '../shared.js';
 
 test('AA settles every cent for an uneven split and excluded members', () => {
   const result = settlement([{ id:'a' },{ id:'b' },{ id:'c' }], [
@@ -20,4 +20,10 @@ test('initial records have categories and each shared item has one assignee fiel
   assert.equal(rows.filter(r=>r.kind==='category').length,7);
   assert.equal(new Set(rows.map(r=>r.id)).size,rows.length);
   assert.ok(rows.some(r=>r.kind==='item' && r.data.name==='相机' && r.data.type==='shared' && r.data.assignee===''));
+});
+test('schedule drafts respect dates, pace and the user-provided order',()=>{
+  const records=Array.from({length:5},(_,order)=>({kind:'place',data:{name:'地点'+order,order,category:'景点'}}));
+  const draft=scheduleDraft({startDate:'2026-12-01',endDate:'2026-12-02',style:'relaxed'},records);
+  assert.equal(draft.length,5);assert.equal(draft[3].date,'2026-12-02');assert.equal(draft[0].title,'地点0');
+  assert.deepEqual(scheduleDraft({},records),[]);
 });
