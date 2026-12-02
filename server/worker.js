@@ -53,7 +53,7 @@ async function snapshot(db, tripId, current) {
 
 async function api(request, env, url) {
   const db = env.DB;
-  if (url.pathname === '/api/health') return { ok: true, storage: Boolean(db), ai: Boolean(env.OPENAI_API_KEY), wechat: Boolean(env.WECHAT_APP_ID && env.WECHAT_APP_SECRET), moderation: env.MODERATION_PROVIDER || 'manual', version: '0.4.0' };
+  if (url.pathname === '/api/health') return { ok: true, storage: Boolean(db), ai: Boolean(env.OPENAI_API_KEY), wechat: Boolean(env.WECHAT_APP_ID && env.WECHAT_APP_SECRET), moderation: env.MODERATION_PROVIDER || 'manual', version: '0.5.0' };
   check(db, '云端存储尚未绑定', 503);
   const parts = url.pathname.split('/').filter(Boolean).slice(1);
   if (parts[0] === 'session' && parts[1] === 'wechat' && request.method === 'POST') {

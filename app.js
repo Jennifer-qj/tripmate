@@ -1,5 +1,6 @@
 import * as store from './store.js';
 import { uid, categoryTemplates, settlement, packingSuggestions, scheduleDraft } from './shared.js';
+import { parseBackup, MAX_BACKUP_BYTES } from './backup.js';
 
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[c]);
@@ -71,7 +72,7 @@ function render() {
   $('#app').innerHTML = banner + (pages[route()] || home)();
 }
 function welcome() {
-  $('#app').innerHTML = `<section class="welcome"><div class="eyebrow">一次旅行，一个共同空间</div><h1>下一站，和谁一起？</h1><p>把行程、行李、花费和路上的回忆放在一起。</p><div class="card"><h2>准备一次新的出发</h2><p class="form-hint">创建云端行程后，把邀请码发给同行的人。</p><div class="actions">${button('create', '新建云端行程', '', 'button')}${button('join', '输入邀请码')}${button('createLocal', '先在本机整理')}</div></div>${tripChoices()}${legacyChoices()}</section>`;
+  $('#app').innerHTML = `<section class="welcome"><div class="eyebrow">一次旅行，一个共同空间</div><h1>下一站，和谁一起？</h1><p>把行程、行李、花费和路上的回忆放在一起。</p><div class="card"><h2>准备一次新的出发</h2><p class="form-hint">创建云端行程后，把邀请码发给同行的人。</p><div class="actions">${button('create', '新建云端行程', '', 'button')}${button('join', '输入邀请码')}${button('createLocal', '先在本机整理')}${button('restore', '从备份恢复')}</div></div>${tripChoices()}${legacyChoices()}</section>`;
 }
 function tripChoices() {
   return store.trips().length ? `<div class="card"><h2>最近的旅行</h2>${store.trips().map(t => `<div class="row-between"><span>${esc(t.title)} <small>${t.local ? '本机' : '云端'}</small></span>${button('openTrip', '打开', t.id)}</div>`).join('')}</div>` : '';
@@ -210,7 +211,7 @@ function square() {
 function me() {
   const member = store.state.self;
   return heading('我的旅行空间','每一次出发，都有迹可循。') +
-    `<section class="card"><div class="profile"><div class="profile-avatar">${esc(member.name[0])}</div><div><h2>${esc(member.name)}</h2><p class="form-hint">${store.isLocal()?'当前行程保存在此设备':'已加入云端行程'}</p></div></div><div class="menu-grid">${features.filter(f=>['foot','fav','diary','memory','remind','vault'].includes(f[0])).map(([key,label,icon])=>`<button data-act="go-${key}"><span>${icon}</span>${label}</button>`).join('')}</div></section><section class="card" style="margin-top:22px"><h2>行程与数据</h2><div class="actions" style="margin-top:18px">${button('mobilePreview','小程序界面预览')}${button('members','同行人和权限')}${button('trips','切换行程')}${button('create','新建云端行程')}${button('duplicate','复制本次清单新建行程')}${button('backup','导出备份')}${button('restore','恢复备份')}${store.isLocal()?button('publish','上传为云端行程'):button('sync','立即同步')}</div><p class="form-hint" style="margin-top:18px">离线时可查看已打开的行程，编辑会等待联网后同步。证件附件需先在本设备打开一次。</p>${legacyChoices()}</section>`;
+    `<section class="card"><div class="profile"><div class="profile-avatar">${esc(member.name[0])}</div><div><h2>${esc(member.name)}</h2><p class="form-hint">${store.isLocal()?'当前行程保存在此设备':'已加入云端行程'}</p></div></div><div class="menu-grid">${features.filter(f=>['foot','fav','diary','memory','remind','vault'].includes(f[0])).map(([key,label,icon])=>`<button data-act="go-${key}"><span>${icon}</span>${label}</button>`).join('')}</div></section><section class="card" style="margin-top:22px"><h2>行程与数据</h2><div class="actions" style="margin-top:18px">${button('mobilePreview','小程序界面预览')}${button('members','同行人和权限')}${button('trips','切换行程')}${button('create','新建云端行程')}${button('duplicate','复制本次清单新建行程')}${button('backup','导出完整备份')}${button('restore','恢复备份')}${store.isLocal()?button('publish','上传为云端行程'):button('sync','立即同步')}</div><p class="form-hint" style="margin-top:18px">离线时可查看已打开的行程，编辑会等待联网后同步。证件附件需先在本设备打开一次。</p>${legacyChoices()}</section>`;
 }
 function parsePage() {
   return heading('拆解旅行攻略','粘贴攻略正文或上传截图，再选择要加入路线的地点。') +
@@ -318,11 +319,13 @@ async function blobCache(id, blob) {
   return new Promise((resolve,reject)=>{
     const tx=db.transaction('files',blob?'readwrite':'readonly');
     const request=blob?tx.objectStore('files').put(blob,id):tx.objectStore('files').get(id);
-    request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
+    tx.oncomplete=()=>resolve(request.result);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error || Error('本机存储未完成'));
   }).finally(()=>db.close());
 }
-const base64 = bytes => {
-  let raw='';new Uint8Array(bytes).forEach(byte=>raw+=String.fromCharCode(byte));return btoa(raw);
+const base64 = value => {
+  const bytes=new Uint8Array(value), parts=[];
+  for(let i=0;i<bytes.length;i+=8192)parts.push(String.fromCharCode(...bytes.subarray(i,i+8192)));
+  return btoa(parts.join(''));
 };
 const unbase64 = str => Uint8Array.from(atob(str),c=>c.charCodeAt(0));
 async function fileKey(password,salt) {
@@ -342,12 +345,17 @@ async function saveFile(file,password) {
   await blobCache(info.id,blob);
   return {...info,name:file.name,mime:file.type,encrypted:Boolean(password),local:store.isLocal()};
 }
-async function getFile(info,password) {
+async function rawFile(info,tripId=store.state.trip.id) {
   let blob=await blobCache(info.id);
   if(!blob) {
-    blob=await store.request('/trips/'+store.state.trip.id+'/files/'+info.id,'GET',undefined,true);
+    if(info.local || info.missing)throw Error('本机缺少附件“'+info.name+'”，请在原设备重新添加');
+    blob=await store.request('/trips/'+tripId+'/files/'+info.id,'GET',undefined,true);
     await blobCache(info.id,blob);
   }
+  return blob;
+}
+async function getFile(info,password) {
+  const blob=await rawFile(info);
   if(!info.encrypted)return blob;
   const envelope=JSON.parse(await blob.text());
   try {
@@ -569,8 +577,16 @@ const actions = {
   file:openFile,calendar:exportCalendar,
   notifications:async()=>{if(!('Notification'in window))throw Error('此浏览器不支持网页通知，请导入日历');const result=await Notification.requestPermission();toast(result==='granted'?'网页打开期间会提醒你':'可继续通过日历接收提醒');},
   reminderDone:id=>store.edit(id,{done:!data(id).done}),
-  exportMemory,backup:()=>download(new Blob([store.exportBackup()],{type:'application/json'}),'Tripmate-备份.json'),
-  restore:()=>showForm('从备份恢复为本机行程',field('backup','选择 JSON 备份文件','file','',[],true),async f=>{await store.restoreBackup(JSON.parse(await f.get('backup').text()));nav('home');},'恢复备份'),
+  exportMemory,backup:async()=>{
+    toast('正在整理完整备份，附件仍保留原加密…');
+    const value=await store.exportBackup({readFile:async(info,tripId)=>new Uint8Array(await (await rawFile(info,tripId)).arrayBuffer()),encodeBase64:base64});
+    download(new Blob([value],{type:'application/json'}),'Tripmate-完整备份.json');toast('完整备份已生成');
+  },
+  restore:()=>showForm('从备份恢复为本机行程',`<p class="form-hint">恢复为一个新行程。完整备份会恢复照片和票据；票据仍需原密码。原行程保留。</p>`+field('backup','选择 JSON 备份文件','file','',[],true),async f=>{
+    const file=f.get('backup');if(file.size>MAX_BACKUP_BYTES)throw Error('备份文件超过 64MB');
+    const warning=await store.restoreBackup(parseBackup(await file.text()),{decodeBase64:unbase64,cacheFile:(id,bytes)=>blobCache(id,new Blob([bytes]))});
+    nav('home');if(warning)setTimeout(()=>showForm('记录已恢复，附件需补充',`<p>${esc(warning)}</p>`,null),0);else toast('已恢复完整备份');
+  },'恢复备份'),
   weather:async()=>{
     if(store.isLocal()) {
       const place=store.state.trip.data.place;

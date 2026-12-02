@@ -22,14 +22,14 @@ jobs:
         with:
           node-version: 24
       - uses: actions/configure-pages@v5
+      - name: Install mini program compiler
+        run: npm ci --prefix miniapp --no-audit --no-fund
       - name: Check browser and server JavaScript
         run: |
           node --check app.js
           node --check store.js
           node --check server/worker.js
           npm test
-      - name: Install mini program compiler
-        run: npm ci --prefix miniapp --no-audit --no-fund
       - name: Build WeChat mini program and web preview
         run: |
           npm run build:mp-weixin --prefix miniapp
@@ -42,7 +42,7 @@ jobs:
       - name: Prepare public assets
         run: |
           mkdir -p public-site
-          cp index.html styles.css app.js store.js shared.js config.js sw.js manifest.webmanifest public-site/
+          cp index.html styles.css app.js store.js shared.js backup.js config.js sw.js manifest.webmanifest public-site/
           cp -R miniapp/dist/build/h5 public-site/mobile
       - uses: actions/upload-pages-artifact@v3
         with:

@@ -245,6 +245,12 @@
               </button></view
             ></view
           ><button v-if="writable()" @click="addMember">＋ 添加同行人</button
+          ><button
+            v-if="model.state.local"
+            :disabled="model.publishing"
+            @click="run(uploadLocalTrip)"
+          >
+            上传行程并开启邀请</button
           ><button v-if="model.state.trip.code" @click="invite(false)">
             复制编辑邀请</button
           ><button v-if="model.state.trip.view_code" @click="invite(true)">
@@ -339,6 +345,7 @@ import {
   saveDocument,
   exportText,
   screenshotBase64,
+  uploadLocalTrip,
 } from "../../files.js";
 import { settlement } from "../../../../shared.js";
 import BottomNav from "../../components/BottomNav.vue";
@@ -965,6 +972,10 @@ async function chooseScreenshot() {
   }
 }
 async function parse() {
+  if (model.state.local) {
+    notify("请先上传当前行程，再解析攻略");
+    return;
+  }
   if (!parseText.value.trim() && !screenshot.value) {
     notify("请提供正文或截图");
     return;

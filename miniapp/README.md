@@ -2,6 +2,8 @@
 
 这是 Vue 3 + uni-app 工程，使用原生 view、picker、map 等组件，调用与 Tripmate 网页相同的服务端 API。
 
+当前为 v0.5 本地待发布版本，尚未更新 GitHub 或公开网站。新增本机行程、离线编辑、逐行程缓存、上传后邀请，以及与网页版互通的完整备份。
+
 ## 编译
 
 ```sh
@@ -10,7 +12,7 @@ npm run build:mp-weixin
 npm run build:h5
 ```
 
-微信产物位于 `dist/build/mp-weixin`，网页预览位于 `dist/build/h5`。网页预览发布在现有网站的 `/tripmate/mobile/` 下。根目录运行 `npm run dev` 后，可用 `http://127.0.0.1:4173/tripmate/mobile/` 预览本机版本。
+微信产物位于 `dist/build/mp-weixin`，网页预览位于 `dist/build/h5`。待发布后的网页预览路径为 `/tripmate/mobile/`。根目录运行 `npm run dev` 后，可用 `http://127.0.0.1:4173/tripmate/mobile/` 预览本机版本。
 
 GitHub Actions 会编译两个平台，并把小程序产物保存为 `tripmate-wechat-miniapp` 构建附件。
 

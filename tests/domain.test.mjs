@@ -1,6 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { settlement, mergePatch, initialRecords, scheduleDraft } from '../shared.js';
+import { settlement, mergePatch, initialRecords, scheduleDraft, replacementPatch } from '../shared.js';
+
+test('resumed uploads remove discarded fields and member statuses instead of preserving stale values', () => {
+  const before = { name:'相机', lat:12, lng:23, per:{ a:'todo', removed:'done' }, file:{id:'old'} };
+  const after = { name:'相机电池', per:{a:'done'} };
+  assert.deepEqual(mergePatch(before,replacementPatch(before,after)),after);
+});
 
 test('AA settles every cent for an uneven split and excluded members', () => {
   const result = settlement([{ id:'a' },{ id:'b' },{ id:'c' }], [

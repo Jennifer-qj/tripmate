@@ -1,4 +1,8 @@
 import { defineConfig } from "vite";
 import uni from "@dcloudio/vite-plugin-uni";
 
-export default defineConfig({ plugins: [uni()], build: { sourcemap: false } });
+const uniPlugin = typeof uni === "function" ? uni : uni.default;
+export default defineConfig({
+  plugins: [uniPlugin()],
+  build: { sourcemap: false },
+});

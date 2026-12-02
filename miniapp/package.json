@@ -1,6 +1,6 @@
 {
   "name": "tripmate-miniapp",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "scripts": {
     "dev:mp-weixin": "uni -p mp-weixin",
@@ -24,5 +24,6 @@
     "@dcloudio/uni-cli-shared": "3.0.0-5030420261029002",
     "@dcloudio/vite-plugin-uni": "3.0.0-5030420261029002",
     "vite": "5.2.8"
-  }
+  },
+  "type": "module"
 }

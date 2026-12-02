@@ -1,5 +1,11 @@
 import { reactive } from "vue";
-import { mergePatch } from "../../shared.js";
+import {
+  mergePatch,
+  initialRecords,
+  categoryTemplates,
+  replacementPatch,
+} from "../../shared.js";
+import { remapMemberReferences } from "../../backup.js";
 
 let apiOrigin = "https://tripmate-jennifer-live.eupqzrnctdgj.chatgpt.site";
 // #ifdef H5
@@ -21,6 +27,7 @@ export const model = reactive({
   conflict: null,
   status: "正在连接",
   capabilities: {},
+  publishing: false,
 });
 let syncing = false;
 export const rows = (kind) =>
@@ -30,7 +37,9 @@ export const rows = (kind) =>
 export const person = (id) =>
   model.state?.members.find((m) => m.id === id)?.name || "未指定";
 export const writable = () =>
-  Boolean(model.state && model.state.self.role !== "viewer");
+  Boolean(
+    model.state && model.state.self.role !== "viewer" && !model.publishing,
+  );
 export const notify = (message) =>
   uni.showToast({
     title: String(message).slice(0, 60),
@@ -42,12 +51,14 @@ function save() {
   set("tm.mini.queue", model.queue);
   set("tm.mini.auth", model.auth);
   if (model.state) {
+    set("tm.mini.cache." + model.state.trip.id, model.state);
     const known = get("tm.mini.trips", []).filter(
       (t) => t.id !== model.state.trip.id,
     );
     known.unshift({
       id: model.state.trip.id,
       title: model.state.trip.data.title,
+      local: Boolean(model.state.local),
     });
     set("tm.mini.trips", known);
   }
@@ -99,46 +110,98 @@ export async function login(name, wechat = false) {
   save();
 }
 export async function create(info) {
+  checkIdle();
   await login(info.name);
   model.state = await request("/trips", "POST", {
     ...info,
     title: info.title,
     records: undefined,
   });
+  model.conflict = null;
+  model.status = "云端已连接";
+  save();
+}
+function checkIdle() {
+  if (model.publishing) throw Error("行程正在上传，请完成后再切换或编辑");
+}
+export async function createLocal(info) {
+  checkIdle();
+  const member = {
+    id: await newId(),
+    name: info.name || "我",
+    role: "owner",
+    user_id: null,
+  };
+  const count = Object.values(categoryTemplates).reduce(
+    (n, items) => n + items.length + 1,
+    0,
+  );
+  const ids = await Promise.all(Array.from({ length: count }, () => newId()));
+  const state = {
+    local: true,
+    trip: {
+      id: await newId(),
+      data: { ...info, budgetCents: 0, style: "relaxed" },
+      version: 1,
+    },
+    self: member,
+    members: [member],
+    records: initialRecords(member.id, () => ids.shift()).map((r) => ({
+      ...r,
+      version: 1,
+    })),
+  };
+  acceptLocal(state);
+}
+export function acceptLocal(state) {
+  checkIdle();
+  model.state = state;
+  model.conflict = null;
+  model.status = "已保存在本机";
   save();
 }
 export async function join(code, name) {
+  checkIdle();
   await login(name);
   model.state = await request("/join", "POST", { code });
+  model.conflict = null;
+  model.status = "云端已连接";
   save();
 }
 export async function openTrip(id) {
+  checkIdle();
   model.conflict = null;
-  model.state = await request("/trips/" + id);
+  const cached = get("tm.mini.cache." + id, null);
+  if (cached) {
+    model.state = cached;
+    model.status = cached.local ? "已保存在本机" : "已打开本机缓存，正在同步";
+  } else model.state = await request("/trips/" + id);
   save();
+  if (!model.state.local) await sync();
 }
 export async function health() {
   try {
     model.capabilities = await request("/health");
   } catch {
-    model.status = "暂时离线";
+    model.status = model.state?.local ? "已保存在本机" : "暂时离线";
   }
 }
 export async function randomBytes(length) {
   // #ifdef MP-WEIXIN
-  return new Promise((resolve, reject) =>
-    wx.getRandomValues({
-      length,
-      success: (r) => resolve(new Uint8Array(r.randomValues)),
-      fail: reject,
-    }),
-  );
+  if (typeof wx !== "undefined" && wx.getRandomValues)
+    return new Promise((resolve, reject) =>
+      wx.getRandomValues({
+        length,
+        success: (r) => resolve(new Uint8Array(r.randomValues)),
+        fail: reject,
+      }),
+    );
   // #endif
   // #ifdef H5
   return crypto.getRandomValues(new Uint8Array(length));
   // #endif
 }
-async function id() {
+export async function newId() {
   const bytes = await randomBytes(16);
   bytes[6] = (bytes[6] & 15) | 64;
   bytes[8] = (bytes[8] & 63) | 128;
@@ -168,15 +231,16 @@ function apply(op, state = model.state) {
 }
 async function mutate(op) {
   if (!writable()) throw Error("当前为只读权限");
-  op.opId = await id();
+  op.opId = await newId();
   op.tripId = model.state.trip.id;
   apply(op);
-  model.queue.push(op);
+  if (!model.state.local) model.queue.push(op);
+  else model.status = "已保存在本机";
   save();
   await sync();
 }
 export const add = async (kind, data) =>
-  mutate({ method: "POST", id: await id(), kind, data });
+  mutate({ method: "POST", id: await newId(), kind, data });
 export const edit = (recordId, patch) =>
   mutate({
     method: "PATCH",
@@ -191,7 +255,14 @@ export const remove = (recordId) =>
     version: model.state.records.find((r) => r.id === recordId).version,
   });
 export async function sync() {
-  if (!model.state || syncing || model.conflict) return;
+  if (
+    !model.state ||
+    model.state.local ||
+    syncing ||
+    model.conflict ||
+    model.publishing
+  )
+    return;
   const tripId = model.state.trip.id;
   syncing = true;
   try {
@@ -250,6 +321,13 @@ export async function resolveConflict(keep) {
   await sync();
 }
 export async function settings(patch) {
+  checkIdle();
+  if (model.state.self.role !== "owner") throw Error("仅发起人可修改行程");
+  if (model.state.local) {
+    model.state.trip.data = { ...model.state.trip.data, ...patch };
+    save();
+    return;
+  }
   model.state = await request("/trips/" + model.state.trip.id, "PATCH", {
     patch,
     version: model.state.trip.version,
@@ -257,6 +335,43 @@ export async function settings(patch) {
   save();
 }
 export async function members(method, data, memberId = "") {
+  checkIdle();
+  if (!writable()) throw Error("当前为只读权限");
+  if (model.state.local) {
+    const target = model.state.members.find((m) => m.id === memberId);
+    if (method === "POST") {
+      if (!data.name?.trim()) throw Error("请填写同行人姓名");
+      model.state.members.push({
+        id: await newId(),
+        name: data.name.trim(),
+        role: "editor",
+        user_id: null,
+      });
+    } else {
+      if (
+        model.state.self.role !== "owner" ||
+        !target ||
+        target.role === "owner"
+      )
+        throw Error("无法修改该成员");
+      if (method === "DELETE") {
+        if (
+          rows("expense").some(
+            (e) => e.payBy === memberId || e.participants.includes(memberId),
+          )
+        )
+          throw Error("请先调整关联账目再移除成员");
+        model.state.members = model.state.members.filter(
+          (m) => m.id !== memberId,
+        );
+      } else if (method === "PATCH") {
+        if (["editor", "viewer"].includes(data.role)) target.role = data.role;
+        if (data.name?.trim()) target.name = data.name.trim();
+      }
+    }
+    save();
+    return;
+  }
   model.state = await request(
     "/trips/" +
       model.state.trip.id +
@@ -267,6 +382,149 @@ export async function members(method, data, memberId = "") {
   );
   save();
 }
+export async function publishLocal(uploadCachedFile) {
+  checkIdle();
+  if (!model.state?.local) return;
+  const previous = JSON.parse(JSON.stringify(model.state));
+  const progressKey = "tm.mini.upload." + previous.trip.id;
+  model.publishing = true;
+  model.status = "正在上传行程，请保持页面打开";
+  try {
+    await login(previous.self.name);
+    let progress = get(progressKey, null);
+    if (progress && progress.userId !== model.auth.user.id)
+      throw Error("请使用首次上传时的身份继续上传");
+    if (!progress) {
+      const created = await request("/trips", "POST", {
+        ...previous.trip.data,
+        records: [],
+      });
+      progress = {
+        tripId: created.trip.id,
+        userId: model.auth.user.id,
+        mapping: { [previous.self.id]: created.self.id },
+        records: {},
+        files: {},
+      };
+      set(progressKey, progress);
+    }
+    let remote = await request("/trips/" + progress.tripId);
+    for (const member of previous.members.filter(
+      (m) => m.id !== previous.self.id,
+    )) {
+      if (progress.mapping[member.id]) continue;
+      let target = remote.members.find(
+        (m) =>
+          m.name === member.name &&
+          !Object.values(progress.mapping).includes(m.id),
+      );
+      if (!target) {
+        remote = await request(
+          "/trips/" + progress.tripId + "/members",
+          "POST",
+          { name: member.name },
+        );
+        target = remote.members.find(
+          (m) =>
+            m.name === member.name &&
+            !Object.values(progress.mapping).includes(m.id),
+        );
+      }
+      progress.mapping[member.id] = target.id;
+      set(progressKey, progress);
+    }
+    for (const row of previous.records) {
+      const data = remapMemberReferences(row.data, progress.mapping);
+      let entry = progress.records[row.id];
+      const source = JSON.stringify(row.data);
+      if (entry?.done && entry.source === source) continue;
+      if (!entry) {
+        entry = progress.records[row.id] = { id: await newId() };
+        set(progressKey, progress);
+      }
+      if (data.file) {
+        if (!progress.files[data.file.id]) {
+          progress.files[data.file.id] = await uploadCachedFile(
+            data.file,
+            progress.tripId,
+            previous.trip.id,
+          );
+          set(progressKey, progress);
+        }
+        data.file = progress.files[data.file.id];
+      }
+      const result = await request(
+        "/trips/" + progress.tripId + "/records",
+        "POST",
+        {
+          id: entry.id,
+          kind: row.kind,
+          data,
+        },
+      );
+      if (JSON.stringify(result.record.data) !== JSON.stringify(data)) {
+        await request(
+          "/trips/" + progress.tripId + "/records/" + entry.id,
+          "PATCH",
+          {
+            version: result.record.version,
+            patch: replacementPatch(result.record.data, data),
+          },
+        );
+      }
+      entry.done = true;
+      entry.source = source;
+      set(progressKey, progress);
+    }
+    remote = await request("/trips/" + progress.tripId);
+    for (const [id, entry] of Object.entries(progress.records)) {
+      if (previous.records.some((r) => r.id === id)) continue;
+      const record = remote.records.find((r) => r.id === entry.id);
+      if (record)
+        await request(
+          "/trips/" + progress.tripId + "/records/" + entry.id,
+          "DELETE",
+          { version: record.version },
+        );
+      delete progress.records[id];
+      set(progressKey, progress);
+    }
+    for (const [id, cloudId] of Object.entries(progress.mapping)) {
+      if (previous.members.some((m) => m.id === id)) continue;
+      await request(
+        "/trips/" + progress.tripId + "/members/" + cloudId,
+        "DELETE",
+        {},
+      );
+      delete progress.mapping[id];
+      set(progressKey, progress);
+    }
+    remote = await request("/trips/" + progress.tripId);
+    remote = await request("/trips/" + progress.tripId, "PATCH", {
+      patch: previous.trip.data,
+      version: remote.trip.version,
+    });
+    for (const member of previous.members.filter(
+      (m) => m.id !== previous.self.id && m.role === "viewer",
+    )) {
+      remote = await request(
+        "/trips/" + progress.tripId + "/members/" + progress.mapping[member.id],
+        "PATCH",
+        { role: "viewer" },
+      );
+    }
+    model.state = remote;
+    model.conflict = null;
+    model.status = "云端已连接";
+    save();
+    uni.removeStorageSync(progressKey);
+  } catch (error) {
+    model.status = "本机行程已保留，联网后可继续上传";
+    throw error;
+  } finally {
+    model.publishing = false;
+  }
+}
 export function rememberInvite(code) {
   set("tm.mini.invite", code);
 }
@@ -275,4 +533,10 @@ export function pendingInvite() {
 }
 export function clearInvite() {
   uni.removeStorageSync("tm.mini.invite");
+}
+if (model.state) {
+  model.status = model.state.local
+    ? "已保存在本机"
+    : "已打开本机缓存，等待同步";
+  save();
 }

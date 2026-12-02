@@ -12,8 +12,17 @@
   >
   <view v-else-if="model.state" class="sync"
     ><text>{{ model.status }}</text
-    ><text v-if="model.queue.length">
-      · {{ model.queue.length }} 项待同步</text
+    ><text
+      v-if="
+        !model.state.local &&
+        model.queue.some((q) => q.tripId === model.state.trip.id)
+      "
+    >
+      ·
+      {{
+        model.queue.filter((q) => q.tripId === model.state.trip.id).length
+      }}
+      项待同步</text
     ></view
   >
 </template>

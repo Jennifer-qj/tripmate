@@ -8,7 +8,8 @@
         ><text class="muted">把行程、行李、花费和回忆放在一起。</text></view
       >
       <view class="card stack"
-        ><button class="primary" @click="createTrip">新建行程</button
+        ><button class="primary" @click="createTrip(false)">新建云端行程</button
+        ><button @click="createTrip(true)">先在本机整理</button
         ><button @click="joinTrip">输入邀请码</button
         ><button v-if="model.capabilities.wechat" @click="wechatLogin">
           微信登录
@@ -140,6 +141,7 @@ import {
   model,
   rows,
   create,
+  createLocal,
   join,
   openTrip,
   knownTrips,
@@ -158,6 +160,7 @@ import {
 import BottomNav from "../../components/BottomNav.vue";
 import RecordEditor from "../../components/RecordEditor.vue";
 import StatusNotice from "../../components/StatusNotice.vue";
+import { uploadLocalTrip } from "../../files.js";
 const known = ref(knownTrips()),
   forecast = ref(null),
   editor = reactive({
@@ -211,9 +214,9 @@ async function run(fn) {
     notify(e.message);
   }
 }
-function createTrip() {
+function createTrip(local = false) {
   show(
-    "新建旅行",
+    local ? "新建本机行程" : "新建旅行",
     [
       f("name", "你的昵称", "text", true),
       f("title", "行程名称", "text", true),
@@ -225,7 +228,7 @@ function createTrip() {
     async (value) => {
       if (value.endDate < value.startDate)
         throw Error("返程日期应晚于出发日期");
-      await create(value);
+      await (local ? createLocal(value) : create(value));
       known.value = knownTrips();
     },
   );
@@ -305,6 +308,22 @@ function editTrip() {
   );
 }
 function invite() {
+  if (model.state.local) {
+    uni.showModal({
+      title: "上传后邀请同行人",
+      content:
+        "当前行程只保存在本机。上传到云端后，可以用同一个邀请码一起填写。",
+      confirmText: "上传行程",
+      success: (result) => {
+        if (result.confirm)
+          run(async () => {
+            await uploadLocalTrip();
+            invite();
+          });
+      },
+    });
+    return;
+  }
   if (!model.state.trip.code) {
     notify("请向发起人索取邀请");
     return;
@@ -342,7 +361,13 @@ async function wechatLogin() {
   });
 }
 onLoad((query) => {
-  if (query.trip) joinTrip(query.trip);
+  if (query.new) {
+    uni.showActionSheet({
+      itemList: ["新建云端行程", "先在本机整理", "输入邀请码"],
+      success: (r) =>
+        r.tapIndex === 2 ? joinTrip() : createTrip(r.tapIndex === 1),
+    });
+  } else if (query.trip) joinTrip(query.trip);
   else if (pendingInvite()) joinTrip(pendingInvite());
 });
 onShow(() => {

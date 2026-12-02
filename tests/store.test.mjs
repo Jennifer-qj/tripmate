@@ -44,6 +44,23 @@ const snapshot = (id) => ({
   ],
 });
 
+test('web upload prevents concurrent edits and releases the local trip after a connection failure', async t => {
+  environment(t);
+  const store = await import('../store.js?upload-lock');
+  await store.createTrip({ title:'本机旅行', nickname:'自己', budgetCents:0 }, true, []);
+  const originalId = store.state.trip.id;
+  let fail;
+  t.mock.method(globalThis,'fetch',()=>new Promise((_resolve,reject)=>{fail=reject;}));
+  const upload=store.publishLocal();
+  assert.equal(store.writable(),false);
+  await assert.rejects(store.settings({title:'不可并发修改'}),/正在上传/);
+  await assert.rejects(store.createTrip({title:'另一趟'},true),/正在上传/);
+  fail(Error('test connection failure'));
+  await assert.rejects(upload,/云端/);
+  assert.equal(store.state.trip.id,originalId);
+  assert.equal(store.writable(),true);
+});
+
 test("sequential offline writes rebase their versions instead of creating a false conflict", async (t) => {
   const memory = environment(t),
     remote = snapshot("A");
@@ -104,4 +121,25 @@ test('an attachment can be downloaded without a request body on a second client'
   });
   const blob=await store.request('/trips/test/files/file-id','GET',undefined,true);
   assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())],[12,34,56]);
+});
+
+test('restore activates only after all attachments have been saved and preserves the original trip on storage failure', async t => {
+  const memory = environment(t);
+  const store = await import('../store.js?backup-activation');
+  await store.createTrip({ title: '原有旅行', nickname: '自己', budgetCents: 0 }, true, []);
+  const originalId = store.state.trip.id;
+  const value = snapshot('backup');
+  value.records = [{ id: 'vault', kind: 'vault', data: { title: '票据', file: { id: crypto.randomUUID(), size: 2, encrypted: true, name: '票据.pdf', mime: 'application/pdf' } } }];
+  const { createBackup } = await import('../backup.js');
+  const bundle = JSON.parse(await createBackup(value, { readFile: async () => new Uint8Array([4, 8]), encodeBase64: b => Buffer.from(b).toString('base64') }));
+  const decodeBase64 = b => new Uint8Array(Buffer.from(b, 'base64'));
+  await assert.rejects(store.restoreBackup(bundle, { decodeBase64, cacheFile: async () => { throw Error('存储空间不足'); } }), /空间不足/);
+  assert.equal(store.state.trip.id, originalId);
+  const staged = [];
+  await store.restoreBackup(bundle, { decodeBase64, cacheFile: async (id, bytes) => { assert.equal(store.state.trip.id, originalId); staged.push({ id, bytes }); } });
+  assert.equal(staged.length, 1);
+  assert.equal(store.state.records[0].data.file.id, staged[0].id);
+  assert.equal(store.state.self.role, 'owner');
+  assert.equal(store.trips().length, 2);
+  assert.ok(memory.has('tripmate.v3.cache.' + originalId));
 });

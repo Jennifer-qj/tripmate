@@ -1,5 +1,6 @@
-import { uid, initialRecords, mergePatch } from './shared.js';
+import { uid, initialRecords, mergePatch, replacementPatch } from './shared.js';
 import { API_BASE } from './config.js';
+import { createBackup, prepareRestore, remapMemberReferences } from './backup.js';
 
 const read = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
 const write = (key, value) => localStorage.setItem(key, JSON.stringify(value));
@@ -8,6 +9,7 @@ let auth = session;
 export let state = null;
 let changed = () => {};
 let saving = false;
+let publishing = false;
 let uploadFile;
 export const onFileUpload = callback => { uploadFile = callback; };
 export let conflict = null;
@@ -16,7 +18,8 @@ export const onChange = handler => { changed = handler; };
 export const identity = () => auth?.user;
 export const isLocal = () => Boolean(state?.local);
 export const pending = () => read('tripmate.v3.queue', []).filter(op => op.tripId === state?.trip.id);
-export const writable = () => Boolean(state && state.self.role !== 'viewer');
+export const writable = () => Boolean(state && state.self.role !== 'viewer' && !publishing);
+const checkIdle = () => { if (publishing) throw Error('行程正在上传，请完成后再切换或编辑'); };
 export const list = kind => (state?.records || []).filter(r => r.kind === kind).map(r => ({ ...r.data, id: r.id, version: r.version, author: r.author }));
 export const trips = () => read('tripmate.v3.trips', []);
 
@@ -47,6 +50,7 @@ function cache() {
   localStorage.setItem('tripmate.v3.last', state.trip.id);
 }
 export async function loadTrip(id) {
+  checkIdle();
   conflict = null;
   syncIssue = null;
   state = read('tripmate.v3.cache.' + id, null);
@@ -56,6 +60,7 @@ export async function loadTrip(id) {
   if (!state.local) await sync();
 }
 export async function createTrip(data, local = false, records) {
+  checkIdle();
   if (local) {
     const member = { id: uid(), name: data.nickname || '我', role: 'owner', user_id: 'local' };
     state = { local: true, trip: { id: uid(), data, version: 1 }, members: [member], self: member, records: (records || initialRecords(member.id)).map(r => ({ ...r, version: 1 })) };
@@ -70,6 +75,7 @@ export async function createTrip(data, local = false, records) {
   return state;
 }
 export async function joinTrip(code, name) {
+  checkIdle();
   await signIn(name);
   state = await request('/join', 'POST', { code });
   conflict = null;
@@ -83,6 +89,7 @@ function apply(op, target = state) {
   if (op.method === 'DELETE') target.records = target.records.filter(r => r.id !== op.id);
 }
 async function mutate(op) {
+  checkIdle();
   if (!writable()) throw Error('当前邀请为只读权限');
   op.tripId = state.trip.id;
   op.opId = uid();
@@ -157,12 +164,14 @@ export async function resolveSyncIssue(discard) {
   await sync();
 }
 export async function settings(patch) {
+  checkIdle();
   if (state.self.role !== 'owner') throw Error('仅发起人可修改行程');
   if (state.local) state.trip.data = { ...state.trip.data, ...patch };
   else state = await request('/trips/' + state.trip.id, 'PATCH', { patch, version: state.trip.version });
   cache(); changed();
 }
 export async function memberAction(method, data, id = '') {
+  checkIdle();
   if (!state.local) state = await request('/trips/' + state.trip.id + '/members' + (id ? '/' + id : ''), method, data);
   else {
     if (method === 'POST') state.members.push({ id: uid(), name: data.name, role: 'editor', user_id: null });
@@ -179,52 +188,73 @@ export async function refreshInvites() {
   cache(); changed();
 }
 export async function publishLocal() {
+  checkIdle();
   if (!state.local) return;
-  const previous = structuredClone(state);
-  const oldSelf = previous.self.id;
-  await signIn(previous.self.name);
-  const progressKey = 'tripmate.v3.upload.' + previous.trip.id;
-  let progress = read(progressKey, null);
-  if (!progress) {
-    const created = await request('/trips', 'POST', { ...previous.trip.data, records: [] });
-    progress = { tripId: created.trip.id, mapping: { [oldSelf]: created.self.id }, records: {} };
-    write(progressKey, progress);
-  }
-  const mapping = progress.mapping;
-  for (const member of previous.members.filter(m => m.id !== oldSelf)) {
-    if (mapping[member.id]) continue;
-    const updated = await request('/trips/' + progress.tripId + '/members', 'POST', { name: member.name });
-    mapping[member.id] = updated.members.find(m => m.name === member.name && !Object.values(mapping).includes(m.id)).id;
-    write(progressKey, progress);
-  }
-  for (const row of previous.records) {
-    const data = structuredClone(row.data);
-    if (data.per) data.per = Object.fromEntries(Object.entries(data.per).map(([key, val]) => [mapping[key] || key, val]));
-    if (data.assignee) data.assignee = mapping[data.assignee] || '';
-    if (data.payBy) data.payBy = mapping[data.payBy];
-    if (data.participants) data.participants = data.participants.map(id => mapping[id]);
-    if (data.memberId) data.memberId = mapping[data.memberId];
-    let entry = progress.records[row.id];
-    if (entry?.done) continue;
-    if (!entry) {
-      entry = { id: uid() };
-      progress.records[row.id] = entry;
+  publishing = true; changed();
+  try {
+    const previous = structuredClone(state);
+    const oldSelf = previous.self.id;
+    await signIn(previous.self.name);
+    const progressKey = 'tripmate.v3.upload.' + previous.trip.id;
+    let progress = read(progressKey, null);
+    if (!progress) {
+      const created = await request('/trips', 'POST', { ...previous.trip.data, records: [] });
+      progress = { tripId: created.trip.id, mapping: { [oldSelf]: created.self.id }, records: {} };
       write(progressKey, progress);
     }
-    if (data.file?.local) {
-      if (!uploadFile) throw Error('附件迁移未就绪，请重新打开页面');
-      if (!entry.file) {
-        entry.file = await uploadFile(data.file, progress.tripId);
+    const mapping = progress.mapping;
+    for (const member of previous.members.filter(m => m.id !== oldSelf)) {
+      if (mapping[member.id]) continue;
+      const updated = await request('/trips/' + progress.tripId + '/members', 'POST', { name: member.name });
+      mapping[member.id] = updated.members.find(m => m.name === member.name && !Object.values(mapping).includes(m.id)).id;
+      write(progressKey, progress);
+    }
+    for (const row of previous.records) {
+      const data = remapMemberReferences(row.data, mapping);
+      let entry = progress.records[row.id];
+      const source = JSON.stringify(row.data);
+      if (entry?.done && entry.source === source) continue;
+      if (!entry) {
+        entry = { id: uid() };
+        progress.records[row.id] = entry;
         write(progressKey, progress);
       }
-      data.file = entry.file;
+      if (data.file?.local) {
+        if (!uploadFile) throw Error('附件迁移未就绪，请重新打开页面');
+        if (!entry.file) {
+          entry.file = await uploadFile(data.file, progress.tripId);
+          write(progressKey, progress);
+        }
+        data.file = entry.file;
+      }
+      const result = await request('/trips/' + progress.tripId + '/records', 'POST', { id: entry.id, kind: row.kind, data });
+      if (JSON.stringify(result.record.data) !== JSON.stringify(data)) {
+        await request('/trips/' + progress.tripId + '/records/' + entry.id, 'PATCH', { version: result.record.version, patch: replacementPatch(result.record.data, data) });
+      }
+      entry.done = true; entry.source = source;
+      write(progressKey, progress);
     }
-    await request('/trips/' + progress.tripId + '/records', 'POST', { id: entry.id, kind: row.kind, data });
-    entry.done = true;
-    write(progressKey, progress);
-  }
-  await loadTrip(progress.tripId);
-  localStorage.removeItem(progressKey);
+    let remote = await request('/trips/' + progress.tripId);
+    for (const [id, entry] of Object.entries(progress.records)) {
+      if (previous.records.some(r => r.id === id)) continue;
+      const record = remote.records.find(r => r.id === entry.id);
+      if (record) await request('/trips/' + progress.tripId + '/records/' + entry.id, 'DELETE', { version: record.version });
+      delete progress.records[id]; write(progressKey, progress);
+    }
+    for (const [id, cloudId] of Object.entries(mapping)) {
+      if (previous.members.some(m => m.id === id)) continue;
+      await request('/trips/' + progress.tripId + '/members/' + cloudId, 'DELETE', {});
+      delete mapping[id]; write(progressKey, progress);
+    }
+    remote = await request('/trips/' + progress.tripId);
+    await request('/trips/' + progress.tripId, 'PATCH', { patch: previous.trip.data, version: remote.trip.version });
+    for (const member of previous.members.filter(m => m.id !== oldSelf && m.role === 'viewer')) {
+      await request('/trips/' + progress.tripId + '/members/' + mapping[member.id], 'PATCH', { role: 'viewer' });
+    }
+    state = await request('/trips/' + progress.tripId);
+    conflict = null; syncIssue = null; cache();
+    localStorage.removeItem(progressKey);
+  } finally { publishing = false; changed(); }
 }
 export function legacyTrips() {
   return Object.keys(localStorage).filter(k => k.startsWith('tripmate-space-')).map(key => ({ key, ...read(key, {}) })).filter(r => Array.isArray(r.items));
@@ -243,10 +273,15 @@ export async function importLegacy(key) {
     per: Object.fromEntries(old.members.map(name => [mapping[name], ({ '我带': 'done', '不用带': 'skip' })[item.statuses?.[name]] || 'todo']))
   });
 }
-export function exportBackup() { return JSON.stringify({ format: 'tripmate-v3', exportedAt: new Date().toISOString(), state }, null, 2); }
-export async function restoreBackup(data) {
-  if (data.format !== 'tripmate-v3' || !Array.isArray(data.state?.records) || !Array.isArray(data.state?.members) || !data.state.trip?.data) throw Error('备份文件不正确');
-  const restored = structuredClone(data.state);
-  restored.local = true; restored.trip.id = uid(); restored.self.role = 'owner';
-  state = restored; cache(); changed();
+export const exportBackup = options => createBackup(structuredClone(state), options);
+export async function restoreBackup(data, options) {
+  checkIdle();
+  const result = await prepareRestore(data, { newId: uid, ...options });
+  if (result.files.length && !options?.cacheFile) throw Error('附件恢复未就绪，请刷新页面后重试');
+  for (const file of result.files) await options.cacheFile(file.id, file.bytes);
+  checkIdle();
+  state = result.state;
+  conflict = null; syncIssue = null;
+  cache(); changed();
+  return result.warning;
 }

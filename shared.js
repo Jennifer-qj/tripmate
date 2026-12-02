@@ -11,11 +11,11 @@ export const categoryTemplates = {
 export const uid = () => crypto.randomUUID();
 export const sharedNames = new Set(['充电宝', '充电器', '数据线', '相机', '牙膏', '洗发水', '沐浴露', '纸巾/湿巾', '折叠衣架']);
 
-export function initialRecords(memberId) {
+export function initialRecords(memberId, makeId = uid) {
   return Object.entries(categoryTemplates).flatMap(([category, names], order) => [
-    { id: uid(), kind: 'category', data: { name: category, order } },
+    { id: makeId(), kind: 'category', data: { name: category, order } },
     ...names.map((name, index) => ({
-      id: uid(), kind: 'item', data: {
+      id: makeId(), kind: 'item', data: {
         name, category, type: sharedNames.has(name) ? 'shared' : 'everyone',
         per: { [memberId]: 'todo' }, assignee: '', status: 'todo', note: '', order: index
       }
@@ -56,6 +56,18 @@ export function mergePatch(value, patch) {
     if (next === null) delete result[key];
     else result[key] = next && typeof next === 'object' && !Array.isArray(next)
       ? mergePatch(result[key] || {}, next) : next;
+  }
+  return result;
+}
+
+// Generate a merge patch that also removes fields no longer present in the source.
+export function replacementPatch(before, after) {
+  const result = {};
+  for (const key of Object.keys(before)) if (!Object.hasOwn(after, key)) result[key] = null;
+  for (const [key, value] of Object.entries(after)) {
+    result[key] = value && typeof value === 'object' && !Array.isArray(value)
+      ? replacementPatch(before[key] && typeof before[key] === 'object' ? before[key] : {}, value)
+      : value;
   }
   return result;
 }

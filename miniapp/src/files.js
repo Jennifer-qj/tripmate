@@ -1,14 +1,31 @@
 import { gcm } from "@noble/ciphers/aes";
 import { pbkdf2Async } from "@noble/hashes/pbkdf2";
 import { sha256 } from "@noble/hashes/sha256";
-import { request, model, randomBytes } from "./api.js";
+import {
+  request,
+  model,
+  randomBytes,
+  newId,
+  acceptLocal,
+  publishLocal,
+} from "./api.js";
+import {
+  createBackup,
+  parseBackup,
+  prepareRestore,
+  MAX_BACKUP_BYTES,
+} from "../../backup.js";
 
 const encode = (text) =>
   Uint8Array.from(unescape(encodeURIComponent(text)), (c) => c.charCodeAt(0));
-const decode = (bytes) =>
-  decodeURIComponent(
-    escape(Array.from(bytes, (b) => String.fromCharCode(b)).join("")),
-  );
+const decode = (bytes) => {
+  if (typeof TextDecoder !== "undefined")
+    return new TextDecoder().decode(bytes);
+  const parts = [];
+  for (let i = 0; i < bytes.length; i += 8192)
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + 8192)));
+  return decodeURIComponent(escape(parts.join("")));
+};
 const to64 = (bytes) =>
   uni.arrayBufferToBase64(
     bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
@@ -20,13 +37,14 @@ const derive = (password, salt) =>
     dkLen: 32,
     asyncTick: 20,
   });
-export async function chooseFile(photo = false) {
+export async function chooseFile(photo = false, backup = false) {
   // #ifdef MP-WEIXIN
   if (!photo)
     return new Promise((resolve, reject) =>
       wx.chooseMessageFile({
         count: 1,
         type: "file",
+        ...(backup ? { extension: ["json"] } : {}),
         success: (r) =>
           resolve({ ...r.tempFiles[0], mime: "application/octet-stream" }),
         fail: reject,
@@ -38,12 +56,15 @@ export async function chooseFile(photo = false) {
     return new Promise((resolve) => {
       const input = document.createElement("input");
       input.type = "file";
-      input.accept = "image/*,application/pdf";
+      input.accept = backup
+        ? ".json,application/json"
+        : "image/*,application/pdf";
       input.onchange = () => {
         const file = input.files[0];
         if (file)
           resolve({ name: file.name, size: file.size, mime: file.type, file });
       };
+      input.oncancel = () => resolve(null);
       input.click();
     });
   // #endif
@@ -58,13 +79,11 @@ export async function chooseFile(photo = false) {
 async function readChosen(file) {
   // #ifdef MP-WEIXIN
   return new Promise((resolve, reject) =>
-    wx
-      .getFileSystemManager()
-      .readFile({
-        filePath: file.path,
-        success: (r) => resolve(new Uint8Array(r.data)),
-        fail: reject,
-      }),
+    wx.getFileSystemManager().readFile({
+      filePath: file.path,
+      success: (r) => resolve(new Uint8Array(r.data)),
+      fail: reject,
+    }),
   );
   // #endif
   // #ifdef H5
@@ -77,28 +96,24 @@ async function cache(id, bytes) {
   const filePath = wx.env.USER_DATA_PATH + "/tm-" + id + ".bin";
   if (bytes) {
     await new Promise((resolve, reject) =>
-      wx
-        .getFileSystemManager()
-        .writeFile({
-          filePath,
-          data: bytes.buffer.slice(
-            bytes.byteOffset,
-            bytes.byteOffset + bytes.byteLength,
-          ),
-          success: resolve,
-          fail: reject,
-        }),
+      wx.getFileSystemManager().writeFile({
+        filePath,
+        data: bytes.buffer.slice(
+          bytes.byteOffset,
+          bytes.byteOffset + bytes.byteLength,
+        ),
+        success: resolve,
+        fail: reject,
+      }),
     );
     return;
   }
   return new Promise((resolve) =>
-    wx
-      .getFileSystemManager()
-      .readFile({
-        filePath,
-        success: (r) => resolve(new Uint8Array(r.data)),
-        fail: () => resolve(null),
-      }),
+    wx.getFileSystemManager().readFile({
+      filePath,
+      success: (r) => resolve(new Uint8Array(r.data)),
+      fail: () => resolve(null),
+    }),
   );
   // #endif
   // #ifdef H5
@@ -113,12 +128,15 @@ async function cache(id, bytes) {
     const r = bytes
       ? tx.objectStore("files").put(bytes, id)
       : tx.objectStore("files").get(id);
-    r.onsuccess = () => resolve(r.result);
-    r.onerror = () => reject(r.error);
+    tx.oncomplete = () => resolve(r.result);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || Error("本机存储未完成"));
   }).finally(() => db.close());
   // #endif
 }
 export async function upload(file, password) {
+  const tripId = model.state.trip.id,
+    local = Boolean(model.state.local);
   let bytes = await readChosen(file);
   if (bytes.length > 7500000) throw Error("附件需小于 7.5MB");
   if (password) {
@@ -130,40 +148,51 @@ export async function upload(file, password) {
     );
   }
   if (bytes.length > 8000000) throw Error("加密后的附件超过 8MB，请缩小文件");
-  const info = await request(
-    "/trips/" + model.state.trip.id + "/files",
-    "POST",
-    bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
-    {
-      headers: {
-        "Content-Type": "application/octet-stream",
-        "X-File-Name": encodeURIComponent(
-          password ? "encrypted.bin" : file.name,
+  const info = local
+    ? { id: await newId(), size: bytes.byteLength }
+    : await request(
+        "/trips/" + tripId + "/files",
+        "POST",
+        bytes.buffer.slice(
+          bytes.byteOffset,
+          bytes.byteOffset + bytes.byteLength,
         ),
-      },
-    },
-  );
+        {
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "X-File-Name": encodeURIComponent(
+              password ? "encrypted.bin" : file.name,
+            ),
+          },
+        },
+      );
   await cache(info.id, bytes);
+  if (model.state.trip.id !== tripId)
+    throw Error("行程已切换，请在原行程重新添加附件");
   return {
     ...info,
     name: file.name,
     mime: file.mime || "application/octet-stream",
     encrypted: Boolean(password),
+    local,
   };
 }
-export async function getFile(info, password) {
+export async function rawFile(info, tripId = model.state.trip.id) {
   let bytes = await cache(info.id);
   if (!bytes) {
+    if (info.local || info.missing)
+      throw Error("本机缺少附件“" + info.name + "”，请在原设备重新添加");
     bytes = new Uint8Array(
-      await request(
-        "/trips/" + model.state.trip.id + "/files/" + info.id,
-        "GET",
-        null,
-        { binary: true },
-      ),
+      await request("/trips/" + tripId + "/files/" + info.id, "GET", null, {
+        binary: true,
+      }),
     );
     await cache(info.id, bytes);
   }
+  return bytes;
+}
+export async function getFile(info, password) {
+  let bytes = await rawFile(info);
   if (info.encrypted) {
     try {
       const envelope = JSON.parse(decode(bytes));
@@ -177,6 +206,51 @@ export async function getFile(info, password) {
   }
   return bytes;
 }
+export const exportCompleteBackup = () =>
+  createBackup(JSON.parse(JSON.stringify(model.state)), {
+    readFile: rawFile,
+    encodeBase64: to64,
+  });
+export async function restoreFromBackup(file) {
+  if (!file) return;
+  if (file.size > MAX_BACKUP_BYTES) throw Error("备份文件超过 64MB");
+  const bytes = await readChosen(file);
+  if (bytes.byteLength > MAX_BACKUP_BYTES) throw Error("备份文件超过 64MB");
+  const result = await prepareRestore(parseBackup(decode(bytes)), {
+    newId,
+    decodeBase64: from64,
+  });
+  for (const entry of result.files) await cache(entry.id, entry.bytes);
+  acceptLocal(result.state);
+  return result.warning;
+}
+export const uploadLocalTrip = () =>
+  publishLocal(async (info, tripId, oldTripId) => {
+    const bytes = await rawFile(info, oldTripId);
+    const remote = await request(
+      "/trips/" + tripId + "/files",
+      "POST",
+      bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+      {
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-File-Name": encodeURIComponent(
+            info.encrypted ? "encrypted.bin" : info.name,
+          ),
+        },
+      },
+    );
+    await cache(remote.id, bytes);
+    return {
+      ...info,
+      ...remote,
+      name: info.name,
+      mime: info.mime,
+      encrypted: info.encrypted,
+      local: false,
+      missing: false,
+    };
+  });
 export async function saveDocument(
   bytes,
   name,
@@ -186,17 +260,15 @@ export async function saveDocument(
   const filename = name.replace(/[^\w\u4e00-\u9fff.-]/g, "_");
   const filePath = wx.env.USER_DATA_PATH + "/" + Date.now() + "-" + filename;
   await new Promise((resolve, reject) =>
-    wx
-      .getFileSystemManager()
-      .writeFile({
-        filePath,
-        data: bytes.buffer.slice(
-          bytes.byteOffset,
-          bytes.byteOffset + bytes.byteLength,
-        ),
-        success: resolve,
-        fail: reject,
-      }),
+    wx.getFileSystemManager().writeFile({
+      filePath,
+      data: bytes.buffer.slice(
+        bytes.byteOffset,
+        bytes.byteOffset + bytes.byteLength,
+      ),
+      success: resolve,
+      fail: reject,
+    }),
   );
   if (/\.(pdf|docx?|xlsx?|pptx?)$/i.test(filename))
     await uni.openDocument({ filePath, showMenu: true });

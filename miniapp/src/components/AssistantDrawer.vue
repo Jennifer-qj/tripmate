@@ -129,6 +129,10 @@ async function ask() {
   messages.value.push("我：" + text);
   question.value = "";
   try {
+    if (model.state.local)
+      throw Error(
+        "请先上传当前本机行程，再使用云端 AI；分账、查漏和行程草案可以直接使用。",
+      );
     const result = await request(
       "/trips/" + model.state.trip.id + "/ai",
       "POST",

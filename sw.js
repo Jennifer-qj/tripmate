@@ -1,5 +1,5 @@
-const CACHE = 'tripmate-shell-v4-1';
-const ASSETS = ['./', './index.html', './styles.css?v=4', './app.js?v=4', './store.js', './shared.js', './config.js', './manifest.webmanifest'];
+const CACHE = 'tripmate-shell-v5-1';
+const ASSETS = ['./', './index.html', './styles.css?v=5', './app.js?v=5', './store.js', './shared.js', './backup.js', './config.js', './manifest.webmanifest'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(ASSETS)).then(() => self.skipWaiting()));
 });

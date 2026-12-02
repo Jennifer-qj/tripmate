@@ -73,6 +73,10 @@ async function load() {
   }
 }
 function compose() {
+  if (model.state?.local) {
+    notify("请先上传本机行程，再发布到广场");
+    return;
+  }
   if (!model.state) {
     notify("请先创建或加入旅行");
     return;

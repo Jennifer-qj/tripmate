@@ -1,8 +1,10 @@
 # Tripmate
 
-本地待发布版本 v0.4。按本轮要求保留在本机，尚未同步到 GitHub 或公开网站。`miniapp/` 中包含工程源码，`miniapp/dist/build/` 中包含已经编译的小程序和网页预览。先运行根目录 `npm run dev`，再打开 `http://127.0.0.1:4173/tripmate/mobile/` 可试用本机预览。
+本地待发布版本 v0.5。按本轮要求保留在本机，尚未同步到 GitHub 或公开网站。`miniapp/` 中包含工程源码，`miniapp/dist/build/` 中包含已经编译的小程序和网页预览。先运行根目录 `npm run dev`，再打开 `http://127.0.0.1:4173/tripmate/mobile/` 可试用本机预览。
 
 旅行协作网页版，公开入口为 https://jennifer-qj.github.io/tripmate/ 。
+
+本轮新增：小程序本机行程与逐行程缓存、离线整理后上传、上传中断重试，以及网页版和小程序互通的完整备份（包含照片和加密票据）。恢复时新建副本，保留原行程。使用步骤和验证范围见 [本地版本说明](LOCAL-RELEASE.md)。
 
 ## 已实现
 
@@ -23,7 +25,7 @@ AI 和截图/正文攻略解析调用服务端模型接口。生产环境尚需�
 
 ## 开发与运行
 
-需要 Node.js 24。无前端依赖，无需安装依赖。
+需要 Node.js 24。网页版无需前端依赖。完整测试需要先安装小程序工程依赖（根目录运行 `npm ci --prefix miniapp`）。
 
 ```sh
 npm run dev
