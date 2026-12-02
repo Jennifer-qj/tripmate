@@ -55,6 +55,7 @@ const features = [
   { key: "foot", label: "足迹" },
   { key: "favorite", label: "收藏" },
   { key: "memory", label: "总结回忆" },
+  { key: "trash", label: "回收站" },
 ];
 function go(key) {
   if (key === "panel") {

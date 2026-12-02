@@ -1,5 +1,6 @@
 import { collections, initialRecords, uid, mergePatch } from '../shared.js';
 import { exchangeWechatCode, moderateText } from './integrations.js';
+import { plannedEventId } from '../planner.js';
 
 class HttpError extends Error {
   constructor(status, message, extra = {}) { super(message); this.status = status; this.extra = extra; }
@@ -53,7 +54,7 @@ async function snapshot(db, tripId, current) {
 
 async function api(request, env, url) {
   const db = env.DB;
-  if (url.pathname === '/api/health') return { ok: true, storage: Boolean(db), ai: Boolean(env.OPENAI_API_KEY), wechat: Boolean(env.WECHAT_APP_ID && env.WECHAT_APP_SECRET), moderation: env.MODERATION_PROVIDER || 'manual', version: '0.5.0' };
+  if (url.pathname === '/api/health') return { ok: true, storage: Boolean(db), ai: Boolean(env.OPENAI_API_KEY), wechat: Boolean(env.WECHAT_APP_ID && env.WECHAT_APP_SECRET), moderation: env.MODERATION_PROVIDER || 'manual', version: '0.6.0' };
   check(db, '云端存储尚未绑定', 503);
   const parts = url.pathname.split('/').filter(Boolean).slice(1);
   if (parts[0] === 'session' && parts[1] === 'wechat' && request.method === 'POST') {
@@ -150,7 +151,10 @@ async function api(request, env, url) {
       let route = [];
       if (data.tripId) {
         await member(db, data.tripId, current.id);
-        route = (await many(db, 'SELECT data FROM tm_records WHERE trip_id=? AND kind=? AND deleted=0', data.tripId, 'place')).map(r => JSON.parse(r.data));
+        route = (await many(db, 'SELECT data FROM tm_records WHERE trip_id=? AND kind=? AND deleted=0', data.tripId, 'place')).map(r => {
+          const value=JSON.parse(r.data);
+          return Object.fromEntries(['name','address','category','note','lat','lng','order'].filter(key=>Object.hasOwn(value,key)).map(key=>[key,value[key]]));
+        });
       }
       const identity = await one(db,'SELECT subject FROM tm_identities WHERE provider=? AND user_id=?','wechat:'+env.WECHAT_APP_ID,current.id);
       const moderation = await moderateText(env,text(data.title)+'\n'+text(data.text,10000),identity?.subject);
@@ -236,9 +240,39 @@ async function api(request, env, url) {
   }
   if (parts[2] === 'records') {
     const data = await body(request);
+    if (parts[4] === 'restore' && request.method === 'POST') {
+      const row = await one(db, 'SELECT * FROM tm_records WHERE id=? AND trip_id=?', parts[3], tripId);
+      check(row && row.deleted, '这条内容已恢复，或不在回收站中', 409);
+      const value = JSON.parse(row.data);
+      validateData(row.kind, value);
+      if (row.kind === 'expense') {
+        const ids = (await many(db, 'SELECT id FROM tm_members WHERE trip_id=?', tripId)).map(m => m.id);
+        check(ids.includes(value.payBy) && value.participants.every(id => ids.includes(id)), '请先补回账目关联的同行人，再恢复这笔账');
+      }
+      const result = await db.prepare('UPDATE tm_records SET deleted=0,version=version+1,updated_at=? WHERE id=? AND trip_id=? AND version=? AND deleted=1').bind(date(),row.id,tripId,data.version).run();
+      check(result.meta.changes, '回收站内容已变化，请刷新后重试', 409);
+      return { record: record(await one(db,'SELECT * FROM tm_records WHERE id=? AND trip_id=?',row.id,tripId)) };
+    }
     if (request.method === 'POST') {
       check(collections.includes(data.kind) && /^[a-f0-9-]{36}$/.test(data.id), '记录类型或编号不正确');
       validateData(data.kind, data.data);
+      if (data.intent === 'schedule') {
+        check(data.kind==='event' && /^[a-f0-9-]{36}$/.test(data.data.sourcePlaceId),'关联地点不正确');
+        const place = await one(db,'SELECT * FROM tm_records WHERE id=? AND trip_id=? AND kind=? AND deleted=0',data.data.sourcePlaceId,tripId,'place');
+        check(data.kind==='event' && place && data.id===plannedEventId(place.id),'关联地点已变化，请刷新后重试',409);
+        const previous=await one(db,'SELECT * FROM tm_records WHERE id=? AND trip_id=?',data.id,tripId);
+        if (previous) {
+          check(previous.kind==='event' && JSON.parse(previous.data).sourcePlaceId===place.id,'安排编号冲突，请重新打开行程',409);
+          const previousData=JSON.parse(previous.data);
+          data.data={...previousData,...data.data,note:data.data.note || previousData.note || ''};
+          validateData(data.kind,data.data);
+          if (previous.deleted) {
+            const changed=await db.prepare('UPDATE tm_records SET data=?,deleted=0,version=version+1,updated_at=? WHERE id=? AND trip_id=? AND version=? AND deleted=1').bind(JSON.stringify(data.data),date(),previous.id,tripId,previous.version).run();
+            if(!changed.meta.changes)throw new HttpError(409,'同行人刚调整了这个地点，请选择保留哪份安排',{record:record(await one(db,'SELECT * FROM tm_records WHERE id=? AND trip_id=?',data.id,tripId))});
+            return {record:record(await one(db,'SELECT * FROM tm_records WHERE id=? AND trip_id=?',data.id,tripId))};
+          }
+        }
+      }
       if (data.kind === 'expense') {
         const ids = (await many(db, 'SELECT id FROM tm_members WHERE trip_id=?', tripId)).map(m => m.id);
         check(ids.includes(data.data.payBy) && data.data.participants.every(id => ids.includes(id)), '账目包含无效成员');
@@ -246,6 +280,7 @@ async function api(request, env, url) {
       await db.prepare('INSERT OR IGNORE INTO tm_records VALUES(?,?,?,?,1,?,?,0)').bind(data.id, tripId, data.kind, JSON.stringify(data.data), date(), current.id).run();
       const row = await one(db, 'SELECT * FROM tm_records WHERE id=? AND trip_id=?', data.id, tripId);
       check(row, '记录编号冲突', 409);
+      if (data.intent==='schedule' && JSON.stringify(JSON.parse(row.data))!==JSON.stringify(data.data)) throw new HttpError(409,'同行人已安排这个地点，请选择保留哪份安排',{record:record(row)});
       return { record: record(row) };
     }
     const row = await one(db, 'SELECT * FROM tm_records WHERE id=? AND trip_id=?', parts[3], tripId);
@@ -259,6 +294,9 @@ async function api(request, env, url) {
     const result = await db.prepare('UPDATE tm_records SET data=?,version=version+1,updated_at=?,deleted=? WHERE id=? AND trip_id=? AND version=? AND deleted=0').bind(JSON.stringify(next), date(), request.method === 'DELETE' ? 1 : 0, row.id, tripId, data.version).run();
     if (!result.meta.changes) throw new HttpError(409, '同行人已修改这条内容，请选择保留哪一份', { record: record(await one(db,'SELECT * FROM tm_records WHERE id=? AND trip_id=?',row.id,tripId)) });
     return { record: record(await one(db, 'SELECT * FROM tm_records WHERE id=?', row.id)) };
+  }
+  if (parts[2] === 'trash' && request.method === 'GET') {
+    return { records:(await many(db,'SELECT * FROM tm_records WHERE trip_id=? AND deleted=1 ORDER BY updated_at DESC,id LIMIT 100',tripId)).map(record) };
   }
   if (parts[2] === 'files') {
     if (request.method === 'POST') {

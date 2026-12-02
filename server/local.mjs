@@ -52,7 +52,7 @@ const BUCKET = {
   async delete(key) { fs.rmSync(filePath(key), { force: true }); }
 };
 const mimeTypes = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.json':'application/json', '.webmanifest': 'application/manifest+json', '.png':'image/png', '.svg':'image/svg+xml', '.woff2':'font/woff2' };
-const assets = new Set(['index.html', 'styles.css', 'app.js', 'shared.js', 'backup.js', 'store.js', 'config.js', 'sw.js', 'manifest.webmanifest']);
+const assets = new Set(['index.html', 'styles.css', 'app.js', 'shared.js', 'backup.js', 'planner.js', 'store.js', 'config.js', 'sw.js', 'manifest.webmanifest']);
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');

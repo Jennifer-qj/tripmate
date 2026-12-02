@@ -1,6 +1,7 @@
 import { uid, initialRecords, mergePatch, replacementPatch } from './shared.js';
 import { API_BASE } from './config.js';
 import { createBackup, prepareRestore, remapMemberReferences } from './backup.js';
+import { rememberDeleted, localRestore, plannedEventId, placeEventData } from './planner.js';
 
 const read = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
 const write = (key, value) => localStorage.setItem(key, JSON.stringify(value));
@@ -84,9 +85,17 @@ export async function joinTrip(code, name) {
 }
 function apply(op, target = state) {
   const existing = target.records.find(r => r.id === op.id);
-  if (op.method === 'POST' && !existing) target.records.push({ id: op.id, kind: op.kind, data: op.data, version: 1, author: target.self.user_id });
+  if (op.method === 'POST' && !existing) {
+    const previous=target.local && target.trash?.find(r=>r.id===op.id);
+    const data=previous && op.intent==='schedule'?{...previous.data,...op.data,note:op.data.note || previous.data.note || ''}:op.data;
+    target.records.push({ id: op.id, kind: op.kind, data, version: previous ? previous.version+1 : 1, author: target.self.user_id });
+    if(target.local && target.trash)target.trash=target.trash.filter(r=>r.id!==op.id);
+  }
   if (op.method === 'PATCH' && existing) existing.data = mergePatch(existing.data, op.patch);
-  if (op.method === 'DELETE') target.records = target.records.filter(r => r.id !== op.id);
+  if (op.method === 'DELETE') {
+    if (target.local && existing) rememberDeleted(target,existing,target.self.name);
+    target.records = target.records.filter(r => r.id !== op.id);
+  }
 }
 async function mutate(op) {
   checkIdle();
@@ -101,7 +110,27 @@ async function mutate(op) {
   cache(); changed();
   if (!state.local) await sync();
 }
-export const add = (kind, data) => mutate({ method: 'POST', id: uid(), kind, data });
+export const add = (kind, data, id = uid(), intent) => mutate({ method: 'POST', id, kind, data, ...(intent?{intent}:{}) });
+export async function planPlace(placeId, timing) {
+  const place = list('place').find(p=>p.id===placeId);
+  if (!place) throw Error('地点已被移除，请刷新后重试');
+  const existing = list('event').find(e=>e.sourcePlaceId===placeId), data = placeEventData(place,{...existing,...timing});
+  if (existing) await edit(existing.id,{...data,done:existing.done});
+  else await add('event',data,plannedEventId(placeId),'schedule');
+}
+export const getTrash = async () => state.local ? state.trash || [] : (await request('/trips/'+state.trip.id+'/trash')).records;
+export async function restoreRecord(id,version) {
+  checkIdle();
+  if (!writable()) throw Error('当前邀请为只读权限');
+  if (state.local) localRestore(state,id,version);
+  else {
+    const tripId=state.trip.id;
+    const {record}=await request('/trips/'+tripId+'/records/'+id+'/restore','POST',{version});
+    if (state?.trip.id!==tripId) return;
+    state.records=state.records.filter(r=>r.id!==id);state.records.push(record);
+  }
+  cache();changed();
+}
 export const edit = (id, patch) => {
   const r = state.records.find(r => r.id === id);
   return mutate({ method: 'PATCH', id, version: r.version, patch });
@@ -148,7 +177,10 @@ export async function resolveConflict(keepMine) {
   const queue = read('tripmate.v3.queue', []);
   const index = queue.findIndex(q => q.tripId === op.tripId && q.id === op.id);
   if (index >= 0) {
-    if (keepMine && error.record) queue[index].version = error.record.version;
+    if (keepMine && error.record) {
+      queue[index].version = error.record.version;
+      if(queue[index].intent==='schedule' && !error.record.deleted){queue[index].method='PATCH';queue[index].patch=replacementPatch(error.record.data,{...queue[index].data,note:queue[index].data.note || error.record.data.note || ''});delete queue[index].intent;}
+    }
     else queue.splice(index, 1);
   }
   write('tripmate.v3.queue', queue); conflict = null;
@@ -209,8 +241,12 @@ export async function publishLocal() {
       mapping[member.id] = updated.members.find(m => m.name === member.name && !Object.values(mapping).includes(m.id)).id;
       write(progressKey, progress);
     }
+    for (const row of previous.records.filter(r=>r.kind==='place')) progress.records[row.id] ||= {id:uid()};
+    for (const row of previous.records) progress.records[row.id] ||= {id:row.kind==='event' && progress.records[row.data.sourcePlaceId] ? plannedEventId(progress.records[row.data.sourcePlaceId].id) : uid()};
+    write(progressKey,progress);
     for (const row of previous.records) {
       const data = remapMemberReferences(row.data, mapping);
+      if (data.sourcePlaceId) data.sourcePlaceId = progress.records[data.sourcePlaceId]?.id || '';
       let entry = progress.records[row.id];
       const source = JSON.stringify(row.data);
       if (entry?.done && entry.source === source) continue;

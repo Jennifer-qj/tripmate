@@ -26,6 +26,7 @@
     ><view class="card stack"
       ><text class="subtitle">数据与身份</text
       ><button @click="tool('members')">同行人与权限</button
+      ><button @click="tool('trash')">回收站</button
       ><button :disabled="busy" @click="backup">导出完整备份（含附件）</button
       ><button :disabled="busy" @click="restore">从备份恢复</button
       ><button

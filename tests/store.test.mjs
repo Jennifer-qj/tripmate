@@ -44,6 +44,27 @@ const snapshot = (id) => ({
   ],
 });
 
+test('a concurrent candidate schedule requires a choice and can be kept using the acknowledged version',async t=>{
+  const memory=environment(t),placeId=crypto.randomUUID();
+  const {plannedEventId}=await import('../planner.js');
+  const base=snapshot('A');base.records=[{id:placeId,kind:'place',version:1,data:{name:'清晖园',category:'景点'}}];
+  memory.set('tripmate.v3.cache.A',JSON.stringify(base));
+  const store=await import('../store.js?candidate-conflict');await store.loadTrip('A');
+  await store.planPlace(placeId,{date:'2026-12-10',time:'11:00'});
+  const record={id:plannedEventId(placeId),kind:'event',version:2,data:{title:'清晖园',date:'2026-12-10',time:'09:00',sourcePlaceId:placeId}};
+  const remote={...base,records:[...base.records,record]};
+  t.mock.method(globalThis,'fetch',async(_url,options)=>{
+    if(options.method==='POST')return Response.json({error:'同行人已安排这个地点',record},{status:409});
+    if(options.method==='PATCH'){
+      const op=JSON.parse(options.body);assert.equal(op.version,2);Object.assign(record.data,op.patch);record.version++;
+      return Response.json({record});
+    }
+    return Response.json(remote);
+  });
+  navigator.onLine=true;await store.sync();assert.ok(store.conflict);
+  await store.resolveConflict(true);assert.equal(store.conflict,null);assert.equal(store.pending().length,0);assert.equal(store.list('event')[0].time,'11:00');
+});
+
 test('web upload prevents concurrent edits and releases the local trip after a connection failure', async t => {
   environment(t);
   const store = await import('../store.js?upload-lock');

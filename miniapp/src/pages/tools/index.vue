@@ -63,7 +63,38 @@
       >
       <template v-else-if="feature === 'route'"
         ><view class="notice"
-          >按照想去的顺序调整地点，可以将地点加入时间线。</view
+          >先收集地点，填写各自的想法，再确定日期与时间。</view
+        ><view class="row" style="margin: 14px 0"
+          ><button v-if="writable()" @click="batchPlaces">批量整理地点</button
+          ><button @click="uniHome">查看每日安排</button></view
+        >
+        <view class="row" style="margin-bottom: 16px"
+          ><button
+            v-for="stage in routeStages"
+            :key="stage.value"
+            :class="{ primary: routeFilter === stage.value }"
+            @click="routeFilter = stage.value"
+          >
+            {{ stage.label }}
+          </button></view
+        >
+        <view v-if="batchPreview.length" class="card"
+          ><text class="subtitle">确认待规划地点</text
+          ><checkbox-group @change="batchSelected = $event.detail.value"
+            ><label
+              v-for="(place, index) in batchPreview"
+              :key="index"
+              class="item row"
+              ><checkbox
+                :value="String(index)"
+                :checked="batchSelected.includes(String(index))"
+              /><text>{{ place.name }} {{ place.address }}</text></label
+            ></checkbox-group
+          ><view class="row"
+            ><button class="primary" :disabled="busy" @click="addBatch">
+              添加选中地点</button
+            ><button @click="batchPreview = []">取消</button></view
+          ></view
         ><!-- #ifdef MP-WEIXIN --><map
           v-if="markers.length"
           class="map"
@@ -81,14 +112,57 @@
           }}</text
           ><text class="muted">{{ place.address }}</text
           ><view class="body-text">{{ place.note }}</view
+          ><text class="pill">{{ stageName(place) }}</text
+          ><view class="body-text muted">{{ voteSummary(place) }}</view>
+          <view v-if="writable()" class="row"
+            ><button
+              v-for="choice in voteOptions"
+              :key="choice.value"
+              :class="{
+                primary: place.votes?.[model.state.self.id] === choice.value,
+              }"
+              @click="
+                run(() =>
+                  edit(place.id, {
+                    votes: { [model.state.self.id]: choice.value },
+                  }),
+                )
+              "
+            >
+              {{ choice.label }}
+            </button></view
+          >
+          <text v-if="scheduled(place)" class="muted"
+            >{{ scheduled(place).date }}
+            {{ scheduled(place).time || "时间待定" }}</text
+          >
+          <view class="row"
+            ><button v-if="place.sourceURL" @click="openLink(place.sourceURL)">
+              查看来源</button
+            ><button v-if="writable()" @click="reserve(place)">
+              {{
+                scheduled(place)
+                  ? "撤回到待规划"
+                  : place.reserve
+                    ? "放回待规划"
+                    : "先放备选"
+              }}
+            </button></view
           ><view class="row" style="margin-top: 14px"
             ><button @click="openMap(place)">地图</button
             ><button v-if="writable()" @click="placeEvent(place)">
-              加入时间线</button
-            ><button v-if="writable() && index > 0" @click="move(place, -1)">
+              {{ scheduled(place) ? "调整安排" : "安排进某一天" }}</button
+            ><button
+              v-if="writable() && routeFilter === 'all' && index > 0"
+              @click="move(place, -1)"
+            >
               上移</button
             ><button
-              v-if="writable() && index < entries.length - 1"
+              v-if="
+                writable() &&
+                routeFilter === 'all' &&
+                index < entries.length - 1
+              "
               @click="move(place, 1)"
             >
               下移
@@ -258,6 +332,27 @@
           </button></view
         ></template
       >
+      <template v-else-if="feature === 'trash'"
+        ><view class="card"
+          ><text class="muted"
+            >最近 100
+            条已删除内容。分类与物品需分别恢复。当前内容备份不包含回收站，备份前请先恢复要保留的记录。</text
+          ><button @click="refreshTrash">刷新回收站</button
+          ><view v-for="row in trashRows" :key="row.id" class="item"
+            ><text class="subtitle">{{
+              row.data.name || row.data.title || row.data.text || "记录"
+            }}</text
+            ><text class="muted">{{
+              displayTime(row.deletedAt || row.updated_at)
+            }}</text
+            ><button v-if="writable()" @click="restoreDeleted(row)">
+              恢复
+            </button></view
+          ><text v-if="!trashRows.length" class="muted"
+            >这里没有已删除的内容。</text
+          ></view
+        ></template
+      >
       <template v-else-if="feature === 'assistant'"
         ><button class="primary" @click="assistantOpen = true">
           打开旅行助手
@@ -304,7 +399,14 @@
       <view
         v-if="
           !entries.length &&
-          !['memory', 'parse', 'assistant', 'members', 'chat'].includes(feature)
+          ![
+            'memory',
+            'parse',
+            'assistant',
+            'members',
+            'chat',
+            'trash',
+          ].includes(feature)
         "
         class="empty"
         >这里还没有记录，先添加第一条吧。</view
@@ -337,6 +439,9 @@ import {
   members,
   request,
   sync,
+  planPlace,
+  getTrash,
+  restoreRecord,
 } from "../../api.js";
 import {
   chooseFile,
@@ -348,6 +453,11 @@ import {
   uploadLocalTrip,
 } from "../../files.js";
 import { settlement } from "../../../../shared.js";
+import {
+  placeStage,
+  parsePlaceLines,
+  eventTiming,
+} from "../../../../planner.js";
 import BottomNav from "../../components/BottomNav.vue";
 import StatusNotice from "../../components/StatusNotice.vue";
 import RecordEditor from "../../components/RecordEditor.vue";
@@ -360,6 +470,37 @@ const feature = ref("chat"),
   parseURL = ref(""),
   screenshot = ref(null),
   parsed = ref(null);
+const routeFilter = ref("all"),
+  batchPreview = ref([]),
+  batchSelected = ref([]),
+  trashRows = ref([]);
+const routeStages = [
+  { value: "all", label: "全部" },
+  { value: "pending", label: "待规划" },
+  { value: "planned", label: "已安排" },
+  { value: "reserve", label: "备选" },
+];
+const voteOptions = [
+  { value: "want", label: "想去" },
+  { value: "maybe", label: "都可以" },
+  { value: "skip", label: "这次不去" },
+];
+const scheduled = (place) =>
+  rows("event").find((e) => e.sourcePlaceId === place.id);
+const stageName = (place) =>
+  routeStages.find((s) => s.value === placeStage(place, rows("event")))?.label;
+const voteSummary = (place) =>
+  model.state.members
+    .filter((m) => place.votes?.[m.id])
+    .map(
+      (m) =>
+        m.name +
+        "：" +
+        (voteOptions.find((c) => c.value === place.votes[m.id])?.label ||
+          "待填写"),
+    )
+    .join("、") || "同行人还没有填写想法";
+const uniHome = () => uni.reLaunch({ url: "/pages/home/index" });
 const editor = reactive({
   open: false,
   title: "",
@@ -382,6 +523,7 @@ const titles = {
   parse: "拆解旅行攻略",
   members: "同行人与权限",
   assistant: "旅行助手",
+  trash: "回收站",
 };
 const kind = computed(
   () =>
@@ -404,7 +546,13 @@ const entries = computed(() => {
   const list = rows(kind.value);
   if (feature.value === "foot") return list.filter((e) => e.done);
   if (feature.value === "route")
-    return list.sort((a, b) => (a.order || 0) - (b.order || 0));
+    return list
+      .sort((a, b) => (a.order || 0) - (b.order || 0))
+      .filter(
+        (p) =>
+          routeFilter.value === "all" ||
+          placeStage(p, rows("event")) === routeFilter.value,
+      );
   if (feature.value === "chat")
     return list.sort((a, b) => (a.at || "").localeCompare(b.at || ""));
   return list;
@@ -491,6 +639,7 @@ function recordEditor(record, preset = {}) {
         options(["景点", "美食", "住宿", "交通"]),
       ),
       f("address", "地址或搜索词"),
+      f("sourceURL", "来源链接（可选）"),
       f("lat", "纬度（可选）"),
       f("lng", "经度（可选）"),
       f("note", "备注", "textarea"),
@@ -663,6 +812,8 @@ function eventForm(initial, save) {
       f("title", "安排名称", "text", true),
       f("date", "日期", "date", true),
       f("time", "时间", "time"),
+      f("durationMins", "停留时长（分钟）", "number", true),
+      f("bufferMins", "之后预留时间（分钟）", "number"),
       f("place", "地点"),
       f(
         "type",
@@ -675,11 +826,94 @@ function eventForm(initial, save) {
     {
       date: model.state.trip.data.startDate || day(),
       time: "09:00",
+      durationMins: 60,
+      bufferMins: 0,
       type: "游玩",
       ...initial,
     },
-    save,
+    (value) => save({ ...value, ...eventTiming(value) }),
   );
+}
+function batchPlaces() {
+  show(
+    "批量整理地点",
+    [
+      f("sourceURL", "来源链接（可选）"),
+      f("lines", "地点清单，每行一个；地址可用 ｜ 分隔", "textarea", true),
+    ],
+    {},
+    (value) => {
+      batchPreview.value = parsePlaceLines(value.lines, value.sourceURL || "");
+      batchSelected.value = batchPreview.value.map((_, index) => String(index));
+    },
+  );
+}
+async function addBatch() {
+  if (!batchSelected.value.length) {
+    notify("请至少选择一个地点");
+    return;
+  }
+  busy.value = true;
+  try {
+    let count = 0;
+    for (const index of batchSelected.value) {
+      const value = batchPreview.value[Number(index)];
+      if (
+        rows("place").some(
+          (p) => p.name === value.name && p.address === value.address,
+        )
+      )
+        continue;
+      await add("place", { ...value, order: rows("place").length });
+      count++;
+    }
+    batchPreview.value = [];
+    routeFilter.value = "pending";
+    notify("已加入 " + count + " 个地点，重复内容已跳过");
+  } catch (error) {
+    notify(error.message);
+  } finally {
+    busy.value = false;
+  }
+}
+function reserve(place) {
+  const event = scheduled(place);
+  if (!event) {
+    run(() => edit(place.id, { reserve: !place.reserve }));
+    return;
+  }
+  uni.showModal({
+    title: "撤回时间安排",
+    content: "只撤回安排，地点仍保留在待规划列表。",
+    success: (result) => {
+      if (result.confirm)
+        run(async () => {
+          await remove(event.id);
+          await edit(place.id, { reserve: false });
+        });
+    },
+  });
+}
+async function refreshTrash() {
+  await run(async () => {
+    const tripId = model.state.trip.id,
+      result = await getTrash();
+    if (model.state?.trip.id === tripId) trashRows.value = result;
+  });
+}
+function restoreDeleted(row) {
+  uni.showModal({
+    title: "恢复内容",
+    content: "恢复这条记录？分类内的物品需要分别恢复。",
+    success: (result) => {
+      if (result.confirm)
+        run(async () => {
+          await restoreRecord(row.id, row.version);
+          await refreshTrash();
+          notify("已恢复");
+        });
+    },
+  });
 }
 function decide(message) {
   eventForm(
@@ -700,6 +934,7 @@ function decide(message) {
 function placeEvent(place) {
   eventForm(
     {
+      ...scheduled(place),
       title: place.name,
       place: place.address || place.name,
       type:
@@ -709,12 +944,12 @@ function placeEvent(place) {
             ? "住宿"
             : "游玩",
     },
-    (value) => add("event", { ...value, done: false }),
+    (value) => planPlace(place.id, value),
   );
 }
 async function move(place, direction) {
   await run(async () => {
-    const list = [...entries.value],
+    const list = rows("place").sort((a, b) => (a.order || 0) - (b.order || 0)),
       index = list.findIndex((p) => p.id === place.id),
       other = index + direction;
     [list[index], list[other]] = [list[other], list[index]];
@@ -1020,9 +1255,11 @@ async function importPlace(place) {
 onLoad((query) => {
   feature.value = titles[query.feature] ? query.feature : "chat";
   if (feature.value === "assistant") assistantOpen.value = true;
+  if (feature.value === "trash" && model.state) refreshTrash();
 });
 onPullDownRefresh(async () => {
   await sync();
+  if (feature.value === "trash") await refreshTrash();
   uni.stopPullDownRefresh();
 });
 </script>

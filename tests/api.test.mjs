@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import {plannedEventId} from '../planner.js';
 
 let service, directory;
 const base = 'http://127.0.0.1:4181/api';
@@ -15,6 +16,40 @@ before(async () => {
   directory = await mkdtemp(path.join(tmpdir(),'tripmate-test-'));
   service = spawn(process.execPath, ['server/local.mjs'], { cwd:path.resolve(import.meta.dirname,'..'), env:{...process.env,PORT:'4181',TRIPMATE_DATA_DIR:directory}, stdio:['ignore','pipe','pipe'], windowsHide:true });
   await new Promise((resolve,reject) => { service.stdout.once('data',resolve); service.once('exit', code=>reject(Error('Test server exited '+code))); });
+});
+
+test('candidate scheduling is idempotent, trash recovery checks role and version, and public routes exclude private votes',async()=>{
+  const owner=(await api('/session','POST',{name:'主理人'})).body,friend=(await api('/session','POST',{name:'同行人'})).body,viewer=(await api('/session','POST',{name:'旁观者'})).body;
+  const created=(await api('/trips','POST',{title:'候选到行程验收',place:'顺德',startDate:'2026-12-10',endDate:'2026-12-11'},owner.token)).body;
+  const room='/trips/'+created.trip.id;
+  await api('/join','POST',{code:created.trip.code},friend.token);
+  const joined=(await api(room,'GET',null,friend.token)).body;
+  const placeId=crypto.randomUUID(),place={name:'清晖园',category:'景点',sourceURL:'https://example.com/private-note',votes:{[created.self.id]:'want'}};
+  await api(room+'/records','POST',{id:placeId,kind:'place',data:place},owner.token);
+  await api(room+'/records/'+placeId,'PATCH',{version:1,patch:{votes:{[joined.self.id]:'maybe'}}},friend.token);
+  const saved=(await api(room,'GET',null,owner.token)).body.records.find(r=>r.id===placeId);
+  assert.equal(saved.data.votes[created.self.id],'want');assert.equal(saved.data.votes[joined.self.id],'maybe');
+  const id=plannedEventId(placeId),event={title:'清晖园',date:'2026-12-10',time:'09:00',durationMins:90,bufferMins:20,sourcePlaceId:placeId,done:false};
+  await Promise.all([owner,friend].map(user=>api(room+'/records','POST',{id,kind:'event',data:event},user.token)));
+  assert.equal((await api(room,'GET',null,owner.token)).body.records.filter(r=>r.id===id).length,1);
+  await api(room+'/records/'+id,'DELETE',{version:1},owner.token);
+  const trash=(await api(room+'/trash','GET',null,friend.token)).body.records;
+  assert.equal(trash.find(r=>r.id===id).data.title,'清晖园');
+  assert.equal((await api(room+'/trash','GET',null,viewer.token)).status,403);
+  await api('/join','POST',{code:created.trip.view_code},viewer.token);
+  assert.equal((await api(room+'/records/'+id+'/restore','POST',{version:2},viewer.token)).status,403);
+  assert.equal((await api(room+'/records/'+id+'/restore','POST',{version:1},friend.token)).status,409);
+  assert.equal((await api(room+'/records/'+id+'/restore','POST',{version:2},friend.token)).status,200);
+  assert.equal((await api(room+'/records/'+id+'/restore','POST',{version:2},friend.token)).status,409);
+  await api(room+'/records/'+id,'DELETE',{version:3},owner.token);
+  const rescheduled={...event,time:'11:00'};
+  assert.equal((await api(room+'/records','POST',{id,kind:'event',intent:'schedule',data:rescheduled},friend.token)).status,200);
+  const concurrent=await api(room+'/records','POST',{id,kind:'event',intent:'schedule',data:{...rescheduled,time:'12:00'}},owner.token);
+  assert.equal(concurrent.status,409);assert.equal(concurrent.body.record.data.time,'11:00');
+  assert.equal((await api(room+'/records','POST',{id,kind:'event',intent:'schedule',data:rescheduled},friend.token)).status,200);
+  const post=(await api('/posts','POST',{title:'公开路线',text:'一起去清晖园',tripId:created.trip.id},owner.token)).body;
+  const feed=(await api('/posts','GET',null,friend.token)).body.posts.find(p=>p.id===post.id);
+  assert.equal(feed.data.route[0].name,'清晖园');assert.equal(feed.data.route[0].votes,undefined);assert.equal(feed.data.route[0].sourceURL,undefined);
 });
 after(async () => {
   const exit = new Promise(resolve=>service.once('exit',resolve));

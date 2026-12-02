@@ -223,6 +223,12 @@ export function remapMemberReferences(data, mapping) {
         .filter(([key]) => mapping[key])
         .map(([key, value]) => [mapping[key], value]),
     );
+  if (result.votes)
+    result.votes = Object.fromEntries(
+      Object.entries(result.votes)
+        .filter(([id]) => mapping[id])
+        .map(([id, value]) => [mapping[id], value]),
+    );
   if (result.assignee) result.assignee = mapping[result.assignee] || "";
   if (result.payBy) result.payBy = mapping[result.payBy];
   if (result.participants)

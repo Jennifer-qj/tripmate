@@ -42,7 +42,7 @@ jobs:
       - name: Prepare public assets
         run: |
           mkdir -p public-site
-          cp index.html styles.css app.js store.js shared.js backup.js config.js sw.js manifest.webmanifest public-site/
+          cp index.html styles.css app.js store.js shared.js backup.js planner.js config.js sw.js manifest.webmanifest public-site/
           cp -R miniapp/dist/build/h5 public-site/mobile
       - uses: actions/upload-pages-artifact@v3
         with:

@@ -214,3 +214,10 @@ dialog::backdrop {background:#203b325c;backdrop-filter:blur(4px)}
   .card {box-shadow:none;border:0}
   .two {grid-template-columns:1fr}
 }
+/* Day planning and candidate decisions */
+.agenda-panel { margin: 22px 0; }
+.day-tabs { display:flex; gap:8px; flex-wrap:wrap; margin:16px 0; }
+.candidate h2 { margin:16px 0 8px; font-size:1.25rem; }
+.candidate .vote-list { display:grid; gap:7px; margin:16px 0 12px; color:var(--muted,#63766e); }
+.schedule-label { padding:10px 12px; background:#edf4ed; color:#345d45; border-radius:10px; margin-top:16px; }
+.agenda-panel .warning p { margin:8px 0 0; }

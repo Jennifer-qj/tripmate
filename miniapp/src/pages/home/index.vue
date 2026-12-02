@@ -35,9 +35,43 @@
           ><button @click="editTrip">编辑行程</button
           ><button @click="invite">邀请同行</button
           ><button @click="tool('chat')">聊聊安排</button
-          ><button @click="createTrip">新行程</button
+          ><button @click="createTrip(false)">新行程</button
           ><button @click="joinTrip()">加入行程</button></view
         ></view
+      >
+      <view class="card"
+        ><text class="subtitle">按天安排</text
+        ><view class="row" style="margin: 14px 0">
+          <button :class="{ primary: !agendaDate }" @click="agendaDate = ''">
+            全部日期
+          </button>
+          <button
+            v-for="date in days"
+            :key="date"
+            :class="{ primary: agendaDate === date }"
+            @click="agendaDate = date"
+          >
+            {{ date.slice(5) }}
+          </button> </view
+        ><button
+          v-if="agendaDate && writable() && events.length"
+          @click="moveDay"
+        >
+          移动当天安排
+        </button>
+        <text class="muted"
+          >未填写时长的旧安排按 60 分钟检查，预留时间由你填写。</text
+        >
+        <view v-if="issues.length" class="notice"
+          ><text>{{ issues.length }} 项安排提醒</text
+          ><view
+            v-for="(issue, index) in issues"
+            :key="index"
+            class="body-text"
+            >{{ issue.message }}</view
+          ></view
+        >
+        <text v-else class="muted">没有发现时间重叠或日期问题。</text></view
       >
       <view class="card"
         ><view class="row between"
@@ -68,6 +102,9 @@
               {{ event.done ? "取消打卡" : "打卡" }}
             </button></view
           ><text class="muted">{{ event.place }}</text
+          ><text class="muted"
+            >停留 {{ event.durationMins || 60 }} 分钟 · 之后预留
+            {{ event.bufferMins || 0 }} 分钟</text
           ><view class="body-text muted">{{ event.note }}</view
           ><view v-if="writable()" class="row"
             ><button class="small-button" @click="editEvent(event)">编辑</button
@@ -161,6 +198,21 @@ import BottomNav from "../../components/BottomNav.vue";
 import RecordEditor from "../../components/RecordEditor.vue";
 import StatusNotice from "../../components/StatusNotice.vue";
 import { uploadLocalTrip } from "../../files.js";
+import { tripDays, agendaIssues, eventTiming } from "../../../../planner.js";
+const agendaDate = ref("");
+const days = computed(() =>
+  [
+    ...new Set([
+      ...tripDays(model.state?.trip.data || {}),
+      ...rows("event")
+        .map((e) => e.date)
+        .filter(Boolean),
+    ]),
+  ].sort(),
+);
+const issues = computed(() =>
+  agendaIssues(model.state?.trip.data || {}, rows("event")),
+);
 const known = ref(knownTrips()),
   forecast = ref(null),
   editor = reactive({
@@ -188,9 +240,13 @@ const f = (key, label, type = "text", required = false, options = []) => ({
   options,
 });
 const events = computed(() =>
-  rows("event").sort((a, b) =>
-    (a.date + a.time).localeCompare(b.date + b.time),
-  ),
+  rows("event")
+    .sort((a, b) =>
+      ((a.date || "") + (a.time || "")).localeCompare(
+        (b.date || "") + (b.time || ""),
+      ),
+    )
+    .filter((e) => !agendaDate.value || e.date === agendaDate.value),
 );
 const countdown = computed(() => {
   const date = model.state?.trip.data.startDate;
@@ -249,6 +305,8 @@ const eventFields = [
   f("title", "安排名称", "text", true),
   f("date", "日期", "date", true),
   f("time", "时间", "time"),
+  f("durationMins", "停留时长（分钟）", "number", true),
+  f("bufferMins", "之后预留时间（分钟）", "number"),
   f(
     "type",
     "类型",
@@ -269,13 +327,37 @@ function addEvent() {
     {
       date: model.state.trip.data.startDate || day(),
       time: "09:00",
+      durationMins: 60,
+      bufferMins: 0,
       type: "游玩",
     },
-    (value) => add("event", { ...value, done: false }),
+    (value) => add("event", { ...value, ...eventTiming(value), done: false }),
   );
 }
 function editEvent(event) {
-  show("编辑安排", eventFields, event, (value) => edit(event.id, value));
+  show(
+    "编辑安排",
+    eventFields,
+    {
+      ...event,
+      durationMins: event.durationMins ?? 60,
+      bufferMins: event.bufferMins ?? 0,
+    },
+    (value) => edit(event.id, { ...value, ...eventTiming(value) }),
+  );
+}
+function moveDay() {
+  const selected = events.value.map((e) => e.id);
+  show(
+    "移动当天 " + selected.length + " 个安排",
+    [f("date", "移到日期", "date", true)],
+    { date: agendaDate.value },
+    async (value) => {
+      const { date } = eventTiming(value);
+      for (const id of selected) await edit(id, { date });
+      agendaDate.value = date;
+    },
+  );
 }
 function deleteEvent(id) {
   uni.showModal({

@@ -6,6 +6,12 @@ import {
   replacementPatch,
 } from "../../shared.js";
 import { remapMemberReferences } from "../../backup.js";
+import {
+  rememberDeleted,
+  localRestore,
+  plannedEventId,
+  placeEventData,
+} from "../../planner.js";
 
 let apiOrigin = "https://tripmate-jennifer-live.eupqzrnctdgj.chatgpt.site";
 // #ifdef H5
@@ -222,12 +228,31 @@ export async function newId() {
 }
 function apply(op, state = model.state) {
   const existing = state.records.find((r) => r.id === op.id);
-  if (op.method === "POST" && !existing)
-    state.records.push({ id: op.id, kind: op.kind, data: op.data, version: 1 });
+  if (op.method === "POST" && !existing) {
+    const previous = state.local && state.trash?.find((r) => r.id === op.id);
+    state.records.push({
+      id: op.id,
+      kind: op.kind,
+      data:
+        previous && op.intent === "schedule"
+          ? {
+              ...previous.data,
+              ...op.data,
+              note: op.data.note || previous.data.note || "",
+            }
+          : op.data,
+      version: previous ? previous.version + 1 : 1,
+    });
+    if (state.local && state.trash)
+      state.trash = state.trash.filter((r) => r.id !== op.id);
+  }
   if (op.method === "PATCH" && existing)
     existing.data = mergePatch(existing.data, op.patch);
-  if (op.method === "DELETE")
+  if (op.method === "DELETE") {
+    if (state.local && existing)
+      rememberDeleted(state, existing, state.self.name);
     state.records = state.records.filter((r) => r.id !== op.id);
+  }
 }
 async function mutate(op) {
   if (!writable()) throw Error("当前为只读权限");
@@ -239,8 +264,43 @@ async function mutate(op) {
   save();
   await sync();
 }
-export const add = async (kind, data) =>
-  mutate({ method: "POST", id: await newId(), kind, data });
+export const add = async (kind, data, id, intent) =>
+  mutate({
+    method: "POST",
+    id: id || (await newId()),
+    kind,
+    data,
+    ...(intent ? { intent } : {}),
+  });
+export async function planPlace(placeId, timing) {
+  const place = rows("place").find((p) => p.id === placeId);
+  if (!place) throw Error("地点已被移除，请刷新后重试");
+  const existing = rows("event").find((e) => e.sourcePlaceId === placeId),
+    data = placeEventData(place, { ...existing, ...timing });
+  if (existing) await edit(existing.id, { ...data, done: existing.done });
+  else await add("event", data, plannedEventId(placeId), "schedule");
+}
+export const getTrash = async () =>
+  model.state.local
+    ? model.state.trash || []
+    : (await request("/trips/" + model.state.trip.id + "/trash")).records;
+export async function restoreRecord(id, version) {
+  checkIdle();
+  if (!writable()) throw Error("当前为只读权限");
+  if (model.state.local) localRestore(model.state, id, version);
+  else {
+    const tripId = model.state.trip.id;
+    const { record } = await request(
+      "/trips/" + tripId + "/records/" + id + "/restore",
+      "POST",
+      { version },
+    );
+    if (model.state?.trip.id !== tripId) return;
+    model.state.records = model.state.records.filter((r) => r.id !== id);
+    model.state.records.push(record);
+  }
+  save();
+}
 export const edit = (recordId, patch) =>
   mutate({
     method: "PATCH",
@@ -310,9 +370,17 @@ export async function resolveConflict(keep) {
   const problem = model.conflict;
   if (!problem) return;
   const op = model.queue.find((q) => q.opId === problem.op?.opId);
-  if (keep && op && problem.error.record)
+  if (keep && op && problem.error.record) {
     op.version = problem.error.record.version;
-  else
+    if (op.intent === "schedule" && !problem.error.record.deleted) {
+      op.method = "PATCH";
+      op.patch = replacementPatch(problem.error.record.data, {
+        ...op.data,
+        note: op.data.note || problem.error.record.data.note || "",
+      });
+      delete op.intent;
+    }
+  } else
     model.queue = model.queue.filter(
       (q) => q.id !== problem.op?.id || q.tripId !== problem.op?.tripId,
     );
@@ -433,8 +501,22 @@ export async function publishLocal(uploadCachedFile) {
       progress.mapping[member.id] = target.id;
       set(progressKey, progress);
     }
+    for (const row of previous.records.filter((r) => r.kind === "place"))
+      if (!progress.records[row.id])
+        progress.records[row.id] = { id: await newId() };
+    for (const row of previous.records)
+      if (!progress.records[row.id])
+        progress.records[row.id] = {
+          id:
+            row.kind === "event" && progress.records[row.data.sourcePlaceId]
+              ? plannedEventId(progress.records[row.data.sourcePlaceId].id)
+              : await newId(),
+        };
+    set(progressKey, progress);
     for (const row of previous.records) {
       const data = remapMemberReferences(row.data, progress.mapping);
+      if (data.sourcePlaceId)
+        data.sourcePlaceId = progress.records[data.sourcePlaceId]?.id || "";
       let entry = progress.records[row.id];
       const source = JSON.stringify(row.data);
       if (entry?.done && entry.source === source) continue;
