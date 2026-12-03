@@ -10,7 +10,7 @@
       <view class="card stack"
         ><button class="primary" @click="createTrip(false)">新建云端行程</button
         ><button @click="createTrip(true)">先在本机整理</button
-        ><button @click="joinTrip">输入邀请码</button
+        ><button @click="joinTrip()">输入邀请码</button
         ><button v-if="model.capabilities.wechat" @click="wechatLogin">
           微信登录
         </button></view
@@ -28,13 +28,23 @@
         ><text class="muted">{{ countdown }}</text
         ><text class="title">{{ model.state.trip.data.title }}</text
         ><text class="muted"
-          >{{ model.state.trip.data.place }} ·
-          {{ model.state.trip.data.startDate }} 至
-          {{ model.state.trip.data.endDate }}</text
+          >{{ model.state.trip.data.place || "目的地待定" }} · {{ tripPeriod(model.state.trip.data.startDate, model.state.trip.data.endDate) }}</text
         ><view class="row" style="margin-top: 16px"
+          ><button v-if="writable()" class="primary" @click="momentSource = {}">记一刻</button
+          ><button @click="tool('memory')">旅行回忆册</button
           ><button @click="editTrip">编辑行程</button
-          ><button @click="invite">邀请同行</button
-          ><button @click="tool('chat')">聊聊安排</button
+          >
+          <!-- #ifdef MP-WEIXIN -->
+          <template v-if="model.state.trip.code && !model.state.local">
+            <button open-type="share" data-access="edit">邀请同行填写</button>
+            <button open-type="share" data-access="view">分享只读行程</button>
+          </template>
+          <button v-else @click="invite">邀请同行</button>
+          <!-- #endif -->
+          <!-- #ifdef H5 -->
+          <button @click="invite">邀请同行</button>
+          <!-- #endif -->
+          <button @click="tool('chat')">聊聊安排</button
           ><button @click="createTrip(false)">新行程</button
           ><button @click="joinTrip()">加入行程</button></view
         ></view
@@ -107,6 +117,7 @@
             {{ event.bufferMins || 0 }} 分钟</text
           ><view class="body-text muted">{{ event.note }}</view
           ><view v-if="writable()" class="row"
+            ><button class="small-button" @click="momentSource = { event }">记下这一站</button
             ><button class="small-button" @click="editEvent(event)">编辑</button
             ><button class="small-button danger" @click="deleteEvent(event.id)">
               删除
@@ -163,6 +174,7 @@
       :on-save="editor.save"
       @close="editor.open = false"
     />
+    <MomentEditor v-if="momentSource && model.state" :source="momentSource" @close="momentSource = null" />
     <BottomNav active="home" />
   </view>
 </template>
@@ -194,11 +206,15 @@ import {
   pendingInvite,
   clearInvite,
 } from "../../api.js";
+import { validTripDates, tripPeriod } from "../../../../shared.js";
+import { shareInvitation } from "../../invites.js";
+import MomentEditor from "../../components/MomentEditor.vue";
 import BottomNav from "../../components/BottomNav.vue";
 import RecordEditor from "../../components/RecordEditor.vue";
 import StatusNotice from "../../components/StatusNotice.vue";
 import { uploadLocalTrip } from "../../files.js";
 import { tripDays, agendaIssues, eventTiming } from "../../../../planner.js";
+const momentSource = ref(null);
 const agendaDate = ref("");
 const days = computed(() =>
   [
@@ -276,14 +292,13 @@ function createTrip(local = false) {
     [
       f("name", "你的昵称", "text", true),
       f("title", "行程名称", "text", true),
-      f("place", "目的地", "text", true),
-      f("startDate", "出发日期", "date", true),
-      f("endDate", "返程日期", "date", true),
+      f("place", "目的地（选填）"),
+      f("startDate", "出发日期（选填）", "date"),
+      f("endDate", "返程日期（选填）", "date"),
     ],
-    { name: model.auth?.user.name || "", startDate: day(), endDate: day() },
+    { name: model.auth?.user.name || "", place: "", startDate: "", endDate: "" },
     async (value) => {
-      if (value.endDate < value.startDate)
-        throw Error("返程日期应晚于出发日期");
+      if (!validTripDates(value.startDate, value.endDate)) throw Error("返程日期不能早于出发日期");
       await (local ? createLocal(value) : create(value));
       known.value = knownTrips();
     },
@@ -377,14 +392,13 @@ function editTrip() {
     "编辑行程",
     [
       f("title", "行程名称", "text", true),
-      f("place", "目的地"),
-      f("startDate", "出发日期", "date"),
-      f("endDate", "返程日期", "date"),
+      f("place", "目的地（选填）"),
+      f("startDate", "出发日期（选填）", "date"),
+      f("endDate", "返程日期（选填）", "date"),
     ],
     model.state.trip.data,
     async (value) => {
-      if (value.endDate && value.endDate < value.startDate)
-        throw Error("返程日期应晚于出发日期");
+      if (!validTripDates(value.startDate, value.endDate)) throw Error("返程日期不能早于出发日期");
       await settings(value);
     },
   );
@@ -459,10 +473,5 @@ onPullDownRefresh(async () => {
   await sync();
   uni.stopPullDownRefresh();
 });
-onShareAppMessage(() => ({
-  title: model.state?.trip.data.title || "Tripmate 一起去玩",
-  path:
-    "/pages/home/index" +
-    (model.state?.trip.code ? "?trip=" + model.state.trip.code : ""),
-}));
+onShareAppMessage((event) => shareInvitation(model.state, event));
 </script>

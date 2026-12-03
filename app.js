@@ -1,6 +1,8 @@
 import * as store from './store.js';
-import { uid, categoryTemplates, settlement, packingSuggestions, scheduleDraft } from './shared.js';
+import { CLOUD_ORIGIN } from './config.js';
+import { validTripDates, tripPeriod, uid, categoryTemplates, settlement, packingSuggestions, scheduleDraft } from './shared.js';
 import { parseBackup, MAX_BACKUP_BYTES } from './backup.js';
+import { datedMoments, momentContext, momentNote, credit, memoryDocument, momentDraftKey } from './memories.js';
 import { tripDays, agendaIssues, eventTiming, placeStage, parsePlaceLines } from './planner.js';
 
 const $ = selector => document.querySelector(selector);
@@ -22,12 +24,14 @@ const route = () => location.hash.slice(1).split('?')[0] || 'home';
 let filter = 'all', filterMember = '', posts = [], weather = null, parseResult = null;
 let toastTimer, formSave, queueView = false;
 let capabilities = null;
+let memoryDay = '', chosenMoments = new Set();
+const allMoments = () => datedMoments([...store.list('note'), ...store.list('diary')]);
 let agendaDate = '', placeFilter = 'all', trashed = [], viewedTrip = '';
 const aiHistory = [];
 const features = [
   ['chat','群聊','☏'], ['ai','AI 助手','AI'], ['route','路线','⌁'], ['parse','拆攻略','↗'],
   ['note','随记','✎'], ['money','账本','¥'], ['vault','证件票据','▤'], ['remind','行程提醒','◴'],
-  ['trash','回收站','↺'], ['diary','旅行日记','▥'], ['foot','足迹','⌖'], ['fav','收藏','♡'], ['memory','总结回忆','▧']
+  ['trash','回收站','↺'], ['diary','旅行日记','▥'], ['foot','足迹','⌖'], ['fav','收藏','♡'], ['memory','旅行回忆册','▧']
 ];
 
 function toast(message) {
@@ -47,6 +51,7 @@ function field(name, label, type = 'text', value = '', options = [], required = 
 }
 function showForm(title, fields, save, saveLabel = '保存') {
   closeDialogs();
+  $('#editorFields').oninput = null;
   $('#editorTitle').textContent = title; $('#editorFields').innerHTML = fields;
   $('#formError').textContent = ''; $('#editorSave').textContent = saveLabel;
   $('#editorSave').hidden = !save; formSave = save;
@@ -62,10 +67,10 @@ $('#editor').onsubmit = async event => {
   finally { submit.disabled = false; }
 };
 function setConnection() {
-  $('#connection').textContent = !store.state ? '旅行空间' : store.isLocal() ? '本机保存' : store.conflict || store.syncIssue ? '有修改待确认' : store.pending().length ? `${store.pending().length} 项待同步` : navigator.onLine ? '云端已连接' : '离线可查看';
+  $('#connection').textContent = !store.state ? '旅行空间' : store.isLocal() ? '本机保存' : store.conflict || store.syncIssue ? '有修改待确认' : store.pending().length ? `${store.pending().length} 项待同步` : !navigator.onLine || store.cloudAvailable === false ? '离线可查看' : store.cloudAvailable ? '云端已连接' : '正在连接';
 }
 function render() {
-  if (store.state && viewedTrip!==store.state.trip.id) {viewedTrip=store.state.trip.id;agendaDate='';placeFilter='all';trashed=[];}
+  if (store.state && viewedTrip!==store.state.trip.id) {viewedTrip=store.state.trip.id;agendaDate='';placeFilter='all';trashed=[];memoryDay='';chosenMoments.clear();}
   setConnection();
   document.querySelectorAll('.bottom-nav a').forEach(a => a.classList.toggle('active', a.dataset.page === route()));
   if (!store.state) { welcome(); return; }
@@ -87,19 +92,36 @@ function tripForm(local = false, copiedRecords) {
   showForm(local ? '新建本机行程' : '新建云端行程',
     field('nickname','你的昵称','text',store.identity()?.name || '',[],true) +
     field('title','这次旅行叫什么','text','',[],true) +
-    field('place','目的地','text','顺德') +
-    '<div class="split">' + field('startDate','出发日期','date',today()) + field('endDate','返程日期','date',today()) + '</div>' +
+    field('place','目的地（选填）') +
+    '<div class="split">' + field('startDate','出发日期（选填）','date') + field('endDate','返程日期（选填）','date') + '</div>' +
     field('style','出行节奏','select','relaxed',[['relaxed','慢慢逛'],['active','安排充实一点']]) +
     (local ? '<p class="form-hint">保存在当前设备。之后可从“我的”上传为云端行程。</p>' : '<p class="form-hint">需要连接云端服务，邀请码加入者可以查看和共同填写。</p>'),
     async f => {
-      if (f.get('endDate') < f.get('startDate')) throw Error('返程日期应在出发日期之后');
+      if (!validTripDates(f.get('startDate'), f.get('endDate'))) throw Error('返程日期不能早于出发日期');
       await store.createTrip(Object.fromEntries(f), local, copiedRecords); location.hash = 'home';
     }, '创建行程');
 }
 function joinForm(code = '') {
   showForm('加入同行人的旅行', field('name','你的昵称','text',store.identity()?.name || '',[],true) +
-    field('code','邀请码','text',code,[],true),
-    async f => { await store.joinTrip(f.get('code'), f.get('name')); history.replaceState(null,'',location.pathname + '#home'); }, '加入行程');
+    field('code','邀请码','text',code,[],true) +
+    '<a id="cloudJoin" class="quiet" rel="noreferrer" hidden>从云端入口加入</a>',
+    async f => {
+      const invite = f.get('code').trim();
+      const alternate = $('#cloudJoin');
+      alternate.hidden = true;
+      try { await store.joinTrip(invite, f.get('name')); }
+      catch (error) {
+        if (error.offline || error.status >= 500 || error.unexpectedResponse) {
+          if (location.origin !== CLOUD_ORIGIN) {
+            alternate.href = CLOUD_ORIGIN + '/#join?trip=' + encodeURIComponent(invite);
+            alternate.hidden = false;
+          }
+          throw Error(error.message + ' 尚未加入，可用原邀请码重试。');
+        }
+        throw error;
+      }
+      history.replaceState(null,'',location.pathname + '#home');
+    }, '加入行程');
 }
 function preparation() {
   const rows = store.list('item');
@@ -120,9 +142,9 @@ function home() {
     (days[day] ||= []).push(event);
     return days;
   }, Object.create(null));
-  return `<section class="hero"><div class="hero-copy"><div class="eyebrow">${timing}</div><h1>${esc(trip.title)}</h1><div class="meta"><span>⌖ ${esc(trip.place || '目的地待定')}</span><span>${esc(trip.startDate || '日期待定')} ${trip.endDate ? '至 ' + esc(trip.endDate) : ''}</span><span>${store.state.members.length} 位同行人</span></div><div class="actions" style="margin-top:20px">${button('tripSettings','编辑行程')}${button('go-chat','聊聊安排')}${button('go-route','看看路线')}</div></div><div class="hero-stamp"><strong>${progress.percent}%</strong><span>行李已确认</span><div class="progress"><i style="width:${progress.percent}%"></i></div><small>${progress.ready} / ${progress.total} 项</small></div></section>
-  ${agendaPanel()}<div class="grid two"><section class="card"><div class="section-heading"><h2>这一路的安排</h2>${button('add-event','＋ 添加安排','','button small write-action')}</div>${events.length ? Object.entries(groups).map(([day, entries]) => `<div class="timeline-day">${esc(day)}</div>${entries.map(e => `<article class="timeline-item ${e.done ? 'done':''}"><span class="time">${esc(e.time)}</span><div class="event-copy"><h3>${esc(e.title)}</h3><p>${esc(e.place)} ${e.type ? ' · ' + esc(e.type) : ''}</p>${e.note ? `<p>${esc(e.note)}</p>` : ''}${e.place ? `<a target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(e.place)}">在地图查看地点</a>` : ''}</div><div class="inline-actions write-action">${button('checkin',e.done?'取消打卡':'打卡',e.id,'')}${button('edit-event','编辑',e.id,'')}${button('remove','删除',e.id,'remove')}</div></article>`).join('')}`).join('') : empty('先记下第一个安排','车次、集合时间、饭店和酒店都可以放进来。')}</section>
-  <aside class="stack"><section class="card"><div class="section-heading"><h3>目的地天气</h3>${button('weather','查看未来四天','','quiet')}</div>${weatherHTML()}</section><section class="card"><div class="section-heading"><h3>这趟一起去的人</h3>${button('members','管理','','quiet')}</div>${store.state.members.map(m=>`<div class="member-row"><span>${esc(m.name)} ${m.id===store.state.self.id?'<small>我</small>':''}</span><small>${({owner:'发起人',editor:'可编辑',viewer:'只读'})[m.role]}</small></div>`).join('')}${button('add-member','＋ 添加成员','','quiet write-action')}</section><section class="card"><h3>随手记一笔</h3><p class="form-hint">把眼前的小事留下来。</p><div class="actions">${button('add-note','写随记')}${button('add-expense','记花费')}</div></section></aside></div>`;
+  return `<section class="hero"><div class="hero-copy"><div class="eyebrow">${timing}</div><h1>${esc(trip.title)}</h1><div class="meta"><span>⌖ ${esc(trip.place || '目的地待定')}</span><span>${esc(tripPeriod(trip.startDate, trip.endDate))}</span><span>${store.state.members.length} 位同行人</span></div><div class="actions" style="margin-top:20px">${button('moment','记一刻','','button write-action')}${button('go-memory','旅行回忆册')}${button('tripSettings','编辑行程')}${button('go-chat','聊聊安排')}${button('go-route','看看路线')}</div></div><div class="hero-stamp"><strong>${progress.percent}%</strong><span>行李已确认</span><div class="progress"><i style="width:${progress.percent}%"></i></div><small>${progress.ready} / ${progress.total} 项</small></div></section>
+  ${agendaPanel()}<div class="grid two"><section class="card"><div class="section-heading"><h2>这一路的安排</h2>${button('add-event','＋ 添加安排','','button small write-action')}</div>${events.length ? Object.entries(groups).map(([day, entries]) => `<div class="timeline-day">${esc(day)}</div>${entries.map(e => `<article class="timeline-item ${e.done ? 'done':''}"><span class="time">${esc(e.time)}</span><div class="event-copy"><h3>${esc(e.title)}</h3><p>${esc(e.place)} ${e.type ? ' · ' + esc(e.type) : ''}</p>${e.note ? `<p>${esc(e.note)}</p>` : ''}${e.place ? `<a target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(e.place)}">在地图查看地点</a>` : ''}</div><div class="inline-actions write-action">${button('checkin',e.done?'取消打卡':'打卡',e.id,'')}${button('eventMoment','记下这一站',e.id,'')}${button('edit-event','编辑',e.id,'')}${button('remove','删除',e.id,'remove')}</div></article>`).join('')}`).join('') : empty('先记下第一个安排','车次、集合时间、饭店和酒店都可以放进来。')}</section>
+  <aside class="stack"><section class="card"><div class="section-heading"><h3>目的地天气</h3>${button('weather','查看未来四天','','quiet')}</div>${weatherHTML()}</section><section class="card"><div class="section-heading"><h3>这趟一起去的人</h3>${button('members','管理','','quiet')}</div>${store.state.members.map(m=>`<div class="member-row"><span>${esc(m.name)} ${m.id===store.state.self.id?'<small>我</small>':''}</span><small>${({owner:'发起人',editor:'可编辑',viewer:'只读'})[m.role]}</small></div>`).join('')}${button('add-member','＋ 添加成员','','quiet write-action')}</section><section class="card"><h3>随手记一笔</h3><p class="form-hint">把眼前的小事留下来。</p><div class="actions">${button('add-note','写随记','','button secondary small write-action')}${button('add-expense','记花费','','button secondary small write-action')}</div></section></aside></div>`;
 }
 function agendaPanel() {
   const all=store.list('event'), issues=agendaIssues(store.state.trip.data,all);
@@ -224,11 +246,57 @@ function vault() {
   return heading('证件与票据','附件用你设置的密码加密，再保存。',button('add-vault','＋ 保存票据','','button write-action')) +
     `<div class="notice">密码只用于设备内加解密，请自行记住。忘记密码后无法解密附件。下载过的附件可在此设备离线打开。</div><section class="card">${rows.map(v=>`<article class="list-row"><div class="row-between"><h3>${esc(v.title)}</h3><span class="pill">${esc(v.category||'票据')}</span></div><p>${esc(v.note)}</p>${attachmentHTML(v.file)}${controls('vault',v.id)}</article>`).join('')||empty('车票、门票和订单集中放好')}</section>`;
 }
+function writeMoment(source = {}) {
+  if (!store.writable()) throw Error('当前行程为只读');
+  const tripId = store.state.trip.id, member = { ...store.state.self }, recordId = uid();
+  const context = momentContext({ moments: allMoments(), ...source, key: recordId });
+  const attached = Boolean(source.event || source.moment);
+  const draftKey = momentDraftKey(tripId, member.id, source);
+  let draft = {};
+  try { draft = JSON.parse(localStorage.getItem(draftKey)) || {}; } catch {}
+  const fields = field('text','想记住什么？','textarea',draft.text || '') +
+    (attached ? '<p class="form-hint">'+esc([context.memoryDate,context.sceneTitle,context.location].filter(Boolean).join(' · '))+'</p>'
+      : '<div class="split">'+field('date','哪一天','date',draft.date || context.memoryDate,[],true)+field('place','在哪里（选填）','text',draft.place || '')+'</div>') +
+    '<label>照片（选填）<input name="photo" type="file" accept="image/*"></label><small id="draftState" role="status">'+(draft.text?'已恢复本机文字草稿，照片需重新选择。':'')+'</small>';
+  showForm(source.moment ? '补上我的视角' : '记一刻', fields, async form => {
+    const picked = form.get('photo');
+    const ensureTrip = () => { if (store.state?.trip.id !== tripId || store.state.self.id !== member.id || !store.writable()) throw Error('行程或身份已切换，请重新打开'); };
+    ensureTrip();
+    const note = momentNote(context, {text:form.get('text'),file:picked?.size ? picked : null,date:attached ? context.memoryDate : form.get('date'),location:attached ? context.location : form.get('place'),member,at:now()});
+    if (note.file) note.file = await saveFile(picked);
+    ensureTrip(); await store.add('note',note,recordId);
+    try { localStorage.removeItem(draftKey); } catch {}
+    toast('已记下这一刻');
+  });
+  const saveDraft = () => {
+    const form = new FormData($('#editor'));
+    const status = $('#draftState');
+    if (!status) return;
+    try {
+      localStorage.setItem(draftKey,JSON.stringify({text:form.get('text'),date:form.get('date'),place:form.get('place')}));
+      status.textContent = '文字草稿已存在本机。';
+    } catch { status.textContent = '此设备未能保存草稿，请先保存记录。'; }
+  };
+  $('#editorFields').oninput = saveDraft;
+}
 function memory() {
-  const trip = store.state.trip.data;
-  const events = store.list('event').filter(e=>e.done), expenses = store.list('expense');
-  return heading('总结与回忆','这里的内容来自你们实际留下的记录。',button('exportMemory','导出回忆册','','button')) +
-    `<article class="card memory-copy" id="memoryContent"><div class="eyebrow">${esc(trip.startDate||'')} · ${esc(trip.endDate||'')}</div><h1>${esc(trip.title)}</h1><p style="margin-top:16px">${esc(trip.place)}，和 ${esc(store.state.members.map(m=>m.name).join('、'))} 一起。</p><div class="stats" style="margin-top:24px"><div class="stat"><span>打卡</span><strong>${events.length} 处</strong></div><div class="stat"><span>随记和日记</span><strong>${store.list('note').length+store.list('diary').length} 篇</strong></div><div class="stat"><span>共同花费</span><strong>${money(expenses.reduce((sum,e)=>sum+e.amountCents,0))}</strong></div></div><h3>走过的地方</h3>${events.map(e=>`<p>${esc(e.date)} · ${esc(e.title)} ${esc(e.place)}</p>`).join('')||'<p>还没留下打卡记录。</p>'}<h3>路上的心情</h3>${[...store.list('note'),...store.list('diary')].map(n=>`<div class="list-row"><strong>${esc(n.title||n.mood||'随记')}</strong><p>${esc(n.text)}</p>${attachmentHTML(n.file)}</div>`).join('')||'<p>写下第一段旅行故事吧。</p>'}</article>`;
+  const trip = store.state.trip.data, moments = allMoments();
+  const dates = [...new Set(moments.map(m=>m.date || 'unknown'))];
+  if (!dates.includes(memoryDay)) memoryDay = '';
+  const validKeys = new Set(moments.map(m=>m.key));
+  chosenMoments = new Set([...chosenMoments].filter(key=>validKeys.has(key)));
+  const shown = moments.filter(m=>!memoryDay || (m.date || 'unknown') === memoryDay);
+  const days = [...new Set(shown.map(m=>m.date))];
+  const introduction = '<section class="card book-intro"><div><h2>'+esc(trip.title)+'</h2><p>'+esc([trip.place,trip.startDate,trip.endDate].filter(Boolean).join(' · '))+'</p></div>'+button('moment','记一刻','','button write-action')+'</section>';
+  const filters = '<div class="day-tabs">'+button('memoryDay','全部日期','','chip '+(!memoryDay?'active':''))+dates.map(d=>button('memoryDay',esc(d==='unknown'?'未标日期':d),d,'chip '+(memoryDay===d?'active':''))).join('')+'</div>';
+  const entries = days.map(day=>'<section class="memory-day"><h2>'+esc(day || '未标日期')+'</h2>'+shown.filter(m=>m.date===day).map(m=>{
+    const voices=m.voices.map(v=>'<article class="memory-voice"><strong>'+esc(credit(v,store.state.members))+'</strong>'+ (v.mood?' <small>'+esc(v.mood)+'</small>':'')+'<p>'+esc(v.text)+'</p>'+attachmentHTML(v.file)+'</article>').join('');
+    return '<div class="card moment-card" data-moment="'+esc(m.key)+'"><div class="row-between"><h3>'+esc(m.title)+'</h3><label class="pick-moment"><input type="checkbox" data-pick-moment="'+esc(m.key)+'" '+(chosenMoments.has(m.key)?'checked':'')+'>选入册</label></div>'+(m.place&&m.place!==m.title?'<small>'+esc(m.place)+'</small>':'')+voices+button('replyMoment','补上我的视角',m.key,'quiet write-action')+'</div>';
+  }).join('')+'</section>').join('');
+  const selection = '<section class="card book-tools"><div><h3>带走这些回忆</h3><p>精选册只收录勾选片段里的署名、文字、地点和照片。</p></div><button class="button small" data-act="exportChosen" '+(!chosenMoments.size?'disabled':'')+'>导出精选（'+chosenMoments.size+'）</button></section>';
+  const visited=store.list('event').filter(e=>e.done);
+  const recap='<details class="card"><summary>行程回顾与完整导出</summary><p>'+visited.length+' 处打卡 · 共同花费 '+money(store.list('expense').reduce((s,e)=>s+e.amountCents,0))+'</p>'+visited.map(e=>'<p>'+esc([e.date,e.title,e.place].filter(Boolean).join(' · '))+'</p>').join('')+button('exportMemory','导出完整回忆册')+'</details>';
+  return heading('旅行回忆册','')+introduction+(moments.length?filters+entries+selection:'<div class="card">'+empty('这趟旅行的第一页还空着','在这里，或从当天安排旁的“记下这一站”开始。')+'</div>')+recap;
 }
 function footprints() {
   const visited = store.list('event').filter(e=>e.done);
@@ -309,13 +377,15 @@ function editRecord(kind, id = '', defaults = {}) {
   }
   if (['note','diary'].includes(kind)) {
     fields = field('title',kind==='note'?'标题（可选）':'日记标题','text',original.title||'') +
-      (kind==='note'?field('mood','此刻心情','select',original.mood||'开心',['开心','悠闲','惊喜','有点累','不太顺利']):'') +
-      field('text','想记下的话','textarea',original.text||'',[],true) +
+      (kind==='note'?field('mood','此刻心情','select',original.mood||'',[['','不填写'],'开心','悠闲','惊喜','有点累','不太顺利']):'') +
+      field('text','想记下的话','textarea',original.text||'',[],kind==='diary') +
       field('location','地点（可选）','text',original.location||'') +
       button('locate','填入当前位置','','quiet') + field('photo','添加照片（可选）','file');
     transform = async f => {
       const value = { title:f.get('title'),text:f.get('text'),mood:f.get('mood')||'',location:f.get('location'),at:original.at||now(),memberId:original.memberId||store.state.self.id };
-      const file=f.get('photo');value.file=file?.size?await saveFile(file):original.file||null;
+      const file=f.get('photo');
+      if (!value.text.trim() && !file?.size && !original.file) throw Error('写一句话或选一张照片即可保存');
+      value.file=file?.size?await saveFile(file):original.file||null;
       return value;
     };
   }
@@ -505,21 +575,17 @@ function previewSchedule() {
   const fresh=draft.filter(e=>!existing.some(old=>old.title===e.title&&old.date===e.date));
   showForm('按地点顺序生成的行程草案','<p class="form-hint">这是根据已填地点与出行节奏生成的时间安排，尚未计算真实交通耗时和营业时间，请确认后加入。</p>'+draft.map(e=>`<div class="list-row"><strong>${esc(e.date)} ${esc(e.time)}</strong><p>${esc(e.title)}</p><small>${esc(e.place)}</small></div>`).join(''),store.writable()&&fresh.length?async()=>{for(const event of fresh)await store.add('event',event);toast('已加入 '+fresh.length+' 条安排');}:null,'加入时间线');
 }
-async function exportMemory() {
-  const article=$('#memoryContent').cloneNode(true);
-  // Embed accessible photographs so the exported document remains self-contained.
-  for(const row of store.state.records.filter(r=>['note','diary'].includes(r.kind)&&r.data.file&&!r.data.file.encrypted)){
-    const info=row.data.file;
-    if(!info.mime.startsWith('image/'))continue;
-    try{
-      const blob=await getFile(info);
-      const image=document.createElement('img');image.style.maxWidth='100%';image.alt=info.name;
-      image.src='data:'+info.mime+';base64,'+base64(await blob.arrayBuffer());article.append(image);
-    }catch{/* Other records remain exportable if an attachment is unavailable offline. */}
-  }
-  article.querySelectorAll('button').forEach(n=>n.remove());
-  const html='<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>'+esc(store.state.trip.data.title)+'</title><style>body{font-family:system-ui,sans-serif;max-width:780px;margin:40px auto;padding:24px;color:#243b32;line-height:1.9}h1{font-size:2rem}h3{margin-top:28px}img{max-width:100%}.stats{display:flex;gap:24px;margin:24px 0}.stat strong{display:block}.list-row{padding:18px 0;border-bottom:1px solid #ddd}</style>'+article.outerHTML+'</html>';
-  download(new Blob([html],{type:'text/html'}),'Tripmate-'+store.state.trip.data.title+'-回忆册.html');
+async function exportMemory(selectedOnly = false) {
+  const trip = store.state.trip.data, moments = allMoments().filter(m=>!selectedOnly || chosenMoments.has(m.key));
+  if (selectedOnly && !moments.length) throw Error('请先勾选要带走的片段');
+  const overview = selectedOnly ? undefined : {
+    details:[trip.place,trip.startDate,trip.endDate,store.state.members.map(m=>m.name).join('、')].filter(Boolean).join(' · '),
+    totals:'共同花费 '+money(store.list('expense').reduce((s,e)=>s+e.amountCents,0)),
+    visited:store.list('event').filter(e=>e.done)
+  };
+  const result = await memoryDocument({title:trip.title,moments,members:store.state.members,overview,imageBase64: async info=>base64(await (await getFile(info)).arrayBuffer())});
+  download(new Blob([result.html],{type:'text/html'}),'Tripmate-'+trip.title+(selectedOnly?'-精选':'')+'-回忆册.html');
+  if(result.missing) toast(result.missing+' 个附件未嵌入，文件中已标出');
 }
 function exportCalendar() {
   const clean=value=>String(value||'').replace(/\\/g,'\\\\').replace(/\n/g,'\\n').replace(/,/g,'\\,').replace(/;/g,'\\;');
@@ -531,9 +597,9 @@ function tripSettings() {
   if(store.state.self.role!=='owner')throw Error('请让行程发起人修改信息');
   const t=store.state.trip.data;
   showForm('编辑这趟旅行',field('title','行程名称','text',t.title,[],true)+field('place','目的地','text',t.place)+
-    '<div class="split">'+field('startDate','出发日期','date',t.startDate)+field('endDate','返程日期','date',t.endDate)+'</div>'+
+    '<div class="split">'+field('startDate','出发日期（选填）','date',t.startDate)+field('endDate','返程日期（选填）','date',t.endDate)+'</div>'+
     field('style','行程节奏','select',t.style||'relaxed',[['relaxed','慢慢逛'],['active','安排充实一点']]),async f=>{
-      if(f.get('endDate')&&f.get('endDate')<f.get('startDate'))throw Error('返程日期应在出发日期之后');
+      if (!validTripDates(f.get('startDate'), f.get('endDate'))) throw Error('返程日期不能早于出发日期');
       await store.settings(Object.fromEntries(f));
     });
 }
@@ -625,7 +691,9 @@ const actions = {
   file:openFile,calendar:exportCalendar,
   notifications:async()=>{if(!('Notification'in window))throw Error('此浏览器不支持网页通知，请导入日历');const result=await Notification.requestPermission();toast(result==='granted'?'网页打开期间会提醒你':'可继续通过日历接收提醒');},
   reminderDone:id=>store.edit(id,{done:!data(id).done}),
-  exportMemory,backup:async()=>{
+  moment:()=>writeMoment(), eventMoment:id=>writeMoment({event:{...data(id),id}}),
+  replyMoment:key=>{const moment=allMoments().find(m=>m.key===key); if(!moment) throw Error('这个片段已移除'); writeMoment({moment});},
+  memoryDay:day=>{memoryDay=day;render();}, exportChosen:()=>exportMemory(true), exportMemory:()=>exportMemory(),backup:async()=>{
     toast('正在整理完整备份，附件仍保留原加密…');
     const value=await store.exportBackup({readFile:async(info,tripId)=>new Uint8Array(await (await rawFile(info,tripId)).arrayBuffer()),encodeBase64:base64});
     download(new Blob([value],{type:'application/json'}),'Tripmate-完整备份.json');toast('完整备份已生成');
@@ -686,6 +754,7 @@ document.addEventListener('click',async event=>{
 document.addEventListener('change',async event=>{
   const target=event.target;
   try{
+    if (target.dataset.pickMoment) { if(target.checked) chosenMoments.add(target.dataset.pickMoment); else chosenMoments.delete(target.dataset.pickMoment); render(); return; }
     if(target.id==='filterMember'){filterMember=target.value;render();}
     if(target.dataset.owner)await store.edit(target.dataset.owner,{assignee:target.value});
     if(target.dataset.status){
@@ -741,7 +810,8 @@ setInterval(()=>{
 },15000);
 async function start() {
   store.request('/health').then(result=>{capabilities=result;}).catch(()=>{});
-  const code=new URLSearchParams(location.search).get('trip');
+  const code = new URLSearchParams(location.search).get('trip') ||
+    (location.hash.startsWith('#join?') && new URLSearchParams(location.hash.slice(6)).get('trip'));
   if(code){welcome();joinForm(code);return;}
   const last=localStorage.getItem('tripmate.v3.last');
   if(last){try{await store.loadTrip(last);}catch(error){toast(error.message);}}

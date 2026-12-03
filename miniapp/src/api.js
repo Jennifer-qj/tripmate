@@ -5,6 +5,7 @@ import {
   categoryTemplates,
   replacementPatch,
 } from "../../shared.js";
+import { remapMemory } from "../../memories.js";
 import { remapMemberReferences } from "../../backup.js";
 import {
   rememberDeleted,
@@ -15,8 +16,10 @@ import {
 
 let apiOrigin = "https://tripmate-jennifer-live.eupqzrnctdgj.chatgpt.site";
 // #ifdef H5
-if (["localhost", "127.0.0.1"].includes(location.hostname)) apiOrigin = "";
+if (["localhost", "127.0.0.1"].includes(location.hostname) && !globalThis.Capacitor?.isNativePlatform?.()) apiOrigin = "";
 // #endif
+// Vite only inlines the public API origin. Tests import this module directly in Node.
+if (import.meta.env?.VITE_TRIPMATE_API) apiOrigin = import.meta.env.VITE_TRIPMATE_API.replace(/\/$/,'');
 export const API = apiOrigin;
 const get = (key, fallback) => {
   try {
@@ -85,8 +88,12 @@ export function request(path, method = "GET", data, options = {}) {
       },
       success(response) {
         const value = response.data;
-        if (response.statusCode >= 200 && response.statusCode < 300)
+        const contentType = String(response.header?.['content-type'] || response.header?.['Content-Type'] || '');
+        if (response.statusCode >= 200 && response.statusCode < 300) {
+          if ((!options.binary && (!value || typeof value !== 'object')) || /text\/html/i.test(contentType))
+            return reject(Error('云端未返回行程数据，请稍后重试。'));
           resolve(value);
+        }
         else
           reject(
             Object.assign(Error(value?.error || "云端暂时无法连接"), {
@@ -95,10 +102,9 @@ export function request(path, method = "GET", data, options = {}) {
             }),
           );
       },
-      fail() {
-        reject(
-          Object.assign(Error("暂时离线，改动已保存在本机"), { offline: true }),
-        );
+      fail(error) {
+        const message = /timeout/i.test(error?.errMsg || '') ? '连接云端超时，请重试。' : '当前离线或无法连接云端，请检查网络后重试。';
+        reject(Object.assign(Error(message), { offline: true }));
       },
     }),
   );
@@ -168,8 +174,13 @@ export function acceptLocal(state) {
 }
 export async function join(code, name) {
   checkIdle();
-  await login(name);
-  model.state = await request("/join", "POST", { code });
+  try {
+    await login(name);
+    model.state = await request("/join", "POST", { code });
+  } catch (error) {
+    if (error.offline) throw Error(error.message + ' 尚未加入，可用原邀请码重试。');
+    throw error;
+  }
   model.conflict = null;
   model.status = "云端已连接";
   save();
@@ -515,11 +526,13 @@ export async function publishLocal(uploadCachedFile) {
     set(progressKey, progress);
     for (const row of previous.records) {
       const data = remapMemberReferences(row.data, progress.mapping);
+      remapMemory(row.kind, row.id, data, progress.records);
       if (data.sourcePlaceId)
         data.sourcePlaceId = progress.records[data.sourcePlaceId]?.id || "";
       let entry = progress.records[row.id];
       const source = JSON.stringify(row.data);
-      if (entry?.done && entry.source === source) continue;
+      const isStory = row.kind === 'note' || row.kind === 'diary';
+      if (entry?.done && entry.source === source && (!isStory || entry.memoryVersion === 1)) continue;
       if (!entry) {
         entry = progress.records[row.id] = { id: await newId() };
         set(progressKey, progress);
@@ -554,6 +567,7 @@ export async function publishLocal(uploadCachedFile) {
           },
         );
       }
+      if (isStory) entry.memoryVersion = 1;
       entry.done = true;
       entry.source = source;
       set(progressKey, progress);

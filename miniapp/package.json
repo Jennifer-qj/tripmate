@@ -1,6 +1,6 @@
 {
   "name": "tripmate-miniapp",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "scripts": {
     "dev:mp-weixin": "uni -p mp-weixin",
@@ -8,7 +8,10 @@
     "dev:h5": "uni",
     "build:h5": "uni build",
     "check:build": "node scripts/check-build.mjs",
-    "configure:wechat": "node scripts/configure-wechat.mjs"
+    "configure:wechat": "node scripts/configure-wechat.mjs",
+    "prepare:app": "npm run build:h5 && node scripts/prepare-app.mjs",
+    "sync:app": "npm run prepare:app && cap sync",
+    "build:mp:local": "node scripts/build-local-preview.mjs"
   },
   "dependencies": {
     "@dcloudio/uni-app": "3.0.0-5030420261029002",
@@ -18,12 +21,18 @@
     "@noble/ciphers": "1.3.0",
     "@noble/hashes": "1.8.0",
     "vue": "3.4.21",
-    "vue-i18n": "9.14.5"
+    "vue-i18n": "9.14.5",
+    "@capacitor/core": "8.6.3",
+    "@capacitor/android": "8.6.3",
+    "@capacitor/ios": "8.6.3",
+    "@capacitor/filesystem": "^8.0.0",
+    "@capacitor/share": "^8.0.0"
   },
   "devDependencies": {
     "@dcloudio/uni-cli-shared": "3.0.0-5030420261029002",
     "@dcloudio/vite-plugin-uni": "3.0.0-5030420261029002",
-    "vite": "5.2.8"
+    "vite": "5.2.8",
+    "@capacitor/cli": "8.6.3"
   },
   "type": "module"
 }

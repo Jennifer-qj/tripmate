@@ -49,6 +49,7 @@
           :type="field.type === 'number' ? 'digit' : 'text'"
           :maxlength="500"
         />
+        <button v-if="field.type === 'date' && !field.required && form[field.key]" size="mini" @click="form[field.key] = ''">清除日期</button>
       </view>
       <view v-if="attachment" class="field"
         ><button @click="chooseAttachment">
@@ -59,6 +60,7 @@
           }}
         </button></view
       >
+      <text v-if="hint" class="muted">{{ hint }}</text>
       <text v-if="error" class="error">{{ error }}</text
       ><button class="primary wide" :disabled="busy" @click="save">
         {{ busy ? "正在保存…" : "保存" }}
@@ -76,6 +78,8 @@ const props = defineProps({
   initial: Object,
   attachment: String,
   onSave: Function,
+  onDraft: Function,
+  hint: String,
 });
 const emit = defineEmits(["close"]);
 const form = reactive({});
@@ -94,6 +98,9 @@ watch(
   },
   { immediate: true },
 );
+watch(form, () => {
+  if (props.open && props.onDraft) props.onDraft(form);
+}, { deep: true });
 function optionLabel(field) {
   return (
     field.options.find((o) => o.value === form[field.key])?.label || "请选择"

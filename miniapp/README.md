@@ -1,10 +1,6 @@
 # Tripmate 小程序工程
 
-v0.6 同步补齐候选地点、表态、批量预览、按日查看、时间检查与回收站。界面操作与网页版共享同一个真实后端，支持跨界面共同填写。
-
-这是 Vue 3 + uni-app 工程，使用原生 view、picker、map 等组件，调用与 Tripmate 网页相同的服务端 API。
-
-当前为 v0.6 本地待发布版本，尚未更新 GitHub 或公开网站。新增本机行程、离线编辑、逐行程缓存、上传后邀请，以及与网页版互通的完整备份。
+移动端采用 Vue 3 和 uni-app，与网页共用行程数据模型和云服务。首页可以新建目的地和日期待定的行程，途中可速记、补上自己的视角，返程后按天回顾和导出精选照片及文字。
 
 ## 编译
 
@@ -14,7 +10,7 @@ npm run build:mp-weixin
 npm run build:h5
 ```
 
-微信产物位于 `dist/build/mp-weixin`，网页预览位于 `dist/build/h5`。待发布后的网页预览路径为 `/tripmate/mobile/`。根目录运行 `npm run dev` 后，可用 `http://127.0.0.1:4173/tripmate/mobile/` 预览本机版本。
+微信产物位于 `dist/build/mp-weixin`，网页预览位于 `dist/build/h5`。网页预览路径为 `/tripmate/mobile/`。根目录运行 `npm run dev` 后，可用 `http://127.0.0.1:4173/tripmate/mobile/` 预览本机版本。
 
 GitHub Actions 会编译两个平台，并把小程序产物保存为 `tripmate-wechat-miniapp` 构建附件。
 
@@ -26,6 +22,10 @@ GitHub Actions 会编译两个平台，并把小程序产物保存为 `tripmate-
 - 随记照片、日记、收藏、足迹、回忆册导出、系统日历提醒。
 - AES-GCM 加密票据附件，和网页版使用相同的加密格式。
 - 云端邀请码、编辑/只读权限、持久化缓存、离线队列和版本冲突确认。
+
+## 安装到手机
+
+`npm run sync:app` 编译 H5，复制到本地容器并同步 Android 与 iOS 依赖。用 Android Studio 打开 `android/`，或在 macOS 用 Xcode 打开 `ios/App/App.xcodeproj`。项目使用标识 `io.github.jenniferqj.tripmate`，上架时绑定自己的开发者账号与签名。原生真机、签名包和商店流程另行验收。
 
 ## 微信账号配置
 

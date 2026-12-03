@@ -69,11 +69,18 @@ export async function chooseFile(photo = false, backup = false) {
     });
   // #endif
   const result = await uni.chooseImage({ count: 1, sizeType: ["compressed"] });
+  const path = result.tempFilePaths[0], picked = result.tempFiles[0];
+  let mime = typeof picked.type === "string" && picked.type.startsWith("image/") ? picked.type : "";
+  if (!mime) {
+    try { const info = await uni.getImageInfo({src:path}); const type = info.type === "jpg" ? "jpeg" : info.type;
+      if (["jpeg","png","gif","webp","avif"].includes(type)) mime = "image/" + type;
+    } catch {}
+  }
+  mime ||= "image/jpeg";
   return {
-    path: result.tempFilePaths[0],
-    name: "旅行照片.jpg",
-    mime: "image/jpeg",
-    size: result.tempFiles[0].size,
+    path,
+    name: picked.name || "旅行照片." + (mime.split("/")[1] === "jpeg" ? "jpg" : mime.split("/")[1]),
+    mime, size: picked.size,
   };
 }
 async function readChosen(file) {
@@ -292,6 +299,16 @@ export async function saveDocument(
   return;
   // #endif
   // #ifdef H5
+  if (globalThis.Capacitor?.isNativePlatform?.()) {
+    const { Filesystem, Directory } = await import("@capacitor/filesystem");
+    const { Share } = await import("@capacitor/share");
+    const safeName = name.replace(/[\\/:*?"<>|]/g, "_");
+    const target = "tripmate-exports/" + Date.now() + "/" + safeName;
+    const result = await Filesystem.writeFile({path:target,directory:Directory.Cache,data:to64(bytes),recursive:true});
+    // Android recipients can still be reading the URI after the share sheet closes.
+    await Share.share({title:safeName,files:[result.uri]});
+    return;
+  }
   const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
   const a = document.createElement("a");
   a.href = url;

@@ -93,3 +93,17 @@ test('two identities share data, reject stale writes, enforce room access and pr
   assert.equal((await api('/posts','GET',null,alice.token)).body.posts[0].likes,1);
   assert.equal((await api(room+'/ai','POST',{question:'帮我查漏'},alice.token)).status,503);
 });
+
+test('optional trip dates accept a single endpoint and viewers receive no edit invite in their trip list',async()=>{
+  const owner=(await api('/session','POST',{name:'发起人'})).body;
+  for(const [startDate,endDate] of [['',''],['2026-12-05',''],['','2026-12-06'],['2026-12-05','2026-12-05']]){
+    const result=await api('/trips','POST',{title:'待定的旅行',startDate,endDate,records:[]},owner.token);
+    assert.equal(result.status,200);assert.deepEqual([result.body.trip.data.place,result.body.trip.data.startDate,result.body.trip.data.endDate],['',startDate,endDate]);
+  }
+  assert.equal((await api('/trips','POST',{title:'逆序',startDate:'2026-12-07',endDate:'2026-12-05'},owner.token)).status,400);
+  const {trip}=(await api('/trips','POST',{title:'只读列表',records:[]},owner.token)).body;
+  const reader=(await api('/session','POST',{name:'读者'})).body;
+  assert.equal((await api('/join','POST',{code:trip.view_code},reader.token)).status,200);
+  const listed=(await api('/trips','GET',null,reader.token)).body.trips[0];
+  assert.equal(listed.id,trip.id);assert.equal(listed.code,undefined);assert.equal(listed.view_code,undefined);
+});

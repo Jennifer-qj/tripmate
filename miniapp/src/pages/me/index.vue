@@ -73,7 +73,7 @@ const shortcuts = [
   { key: "foot", label: "足迹" },
   { key: "favorite", label: "收藏" },
   { key: "diary", label: "旅行日记" },
-  { key: "memory", label: "总结回忆" },
+  { key: "memory", label: "旅行回忆册" },
   { key: "reminder", label: "行程提醒" },
   { key: "vault", label: "证件票据" },
 ];

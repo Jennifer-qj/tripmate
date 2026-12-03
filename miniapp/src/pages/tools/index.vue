@@ -210,36 +210,7 @@
           ></view
         ><button @click="exportExpenses">导出账本 CSV</button></template
       >
-      <template v-else-if="feature === 'memory'"
-        ><view class="card"
-          ><text class="muted"
-            >{{ model.state.trip.data.startDate }} 至
-            {{ model.state.trip.data.endDate }}</text
-          ><text class="title">{{ model.state.trip.data.title }}</text
-          ><text class="muted"
-            >和
-            {{ model.state.members.map((m) => m.name).join("、") }} 一起</text
-          ><view class="line" /><view
-            >打卡 {{ rows("event").filter((e) => e.done).length }} 处 · 共花费
-            {{ money(total) }}</view
-          ><text class="subtitle" style="margin-top: 22px">走过的地方</text
-          ><view
-            v-for="event in rows('event').filter((e) => e.done)"
-            :key="event.id"
-            class="item"
-            >{{ event.date }} · {{ event.title }} {{ event.place }}</view
-          ><text class="subtitle" style="margin-top: 22px">路上的故事</text
-          ><view v-for="note in stories" :key="note.id" class="item"
-            ><text>{{ note.title || note.mood || "路上的一刻" }}</text
-            ><view class="body-text">{{ note.text }}</view
-            ><button v-if="note.file" @click="openAttachment(note.file)">
-              查看照片
-            </button></view
-          ></view
-        ><button class="primary wide" @click="exportMemory">
-          导出图文回忆册
-        </button></template
-      >
+      <MemoryBook v-else-if="feature === 'memory'" :key="model.state.trip.id" @open-file="openAttachment" />
       <template v-else-if="feature === 'foot'"
         ><view v-for="event in entries" :key="event.id" class="card"
           ><text class="muted">{{ event.date }} {{ event.time }}</text
@@ -458,6 +429,7 @@ import {
   parsePlaceLines,
   eventTiming,
 } from "../../../../planner.js";
+import MemoryBook from "../../components/MemoryBook.vue";
 import BottomNav from "../../components/BottomNav.vue";
 import StatusNotice from "../../components/StatusNotice.vue";
 import RecordEditor from "../../components/RecordEditor.vue";
@@ -519,7 +491,7 @@ const titles = {
   reminder: "行程提醒",
   favorite: "收藏夹",
   foot: "我的足迹",
-  memory: "总结与回忆",
+  memory: "旅行回忆册",
   parse: "拆解旅行攻略",
   members: "同行人与权限",
   assistant: "旅行助手",
@@ -557,7 +529,6 @@ const entries = computed(() => {
     return list.sort((a, b) => (a.at || "").localeCompare(b.at || ""));
   return list;
 });
-const stories = computed(() => [...rows("note"), ...rows("diary")]);
 const total = computed(() =>
   rows("expense").reduce((sum, e) => sum + e.amountCents, 0),
 );
@@ -667,7 +638,7 @@ function recordEditor(record, preset = {}) {
         false,
         options(["开心", "悠闲", "惊喜", "有点累", "不太顺利"]),
       ),
-      f("text", "想记下的话", "textarea", true),
+      f("text", "想记下的话", "textarea"),
       f("location", "地点（可选）"),
     ],
     diary: [
@@ -774,6 +745,7 @@ function recordEditor(record, preset = {}) {
           ? await upload(file, type === "vault" ? form.password : undefined)
           : value.file || null;
       }
+      if (type === "note" && !String(next.text || "").trim() && !next.file) throw Error("写一句话或选一张照片即可保存");
       if (record) await edit(record.id, next);
       else await add(type, next);
     },
@@ -1100,67 +1072,6 @@ function exportExpenses() {
       "text/csv",
     ),
   );
-}
-const escape = (value) =>
-  String(value || "").replace(
-    /[&<>"']/g,
-    (c) =>
-      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
-        c
-      ],
-  );
-async function exportMemory() {
-  await run(async () => {
-    const trip = model.state.trip.data;
-    let html =
-      '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>' +
-      escape(trip.title) +
-      "</title><style>body{font-family:system-ui;max-width:760px;margin:32px auto;padding:20px;line-height:1.9;color:#243b32}img{max-width:100%}article{margin-top:24px}</style><h1>" +
-      escape(trip.title) +
-      "</h1><p>" +
-      escape(trip.place) +
-      " · " +
-      escape(trip.startDate) +
-      " 至 " +
-      escape(trip.endDate) +
-      "</p><p>共同花费 " +
-      money(total.value) +
-      "</p>";
-    for (const event of rows("event").filter((e) => e.done))
-      html += "<p>" + escape(event.date) + " · " + escape(event.title) + "</p>";
-    for (const note of stories.value) {
-      html +=
-        "<article><h2>" +
-        escape(note.title || note.mood || "随记") +
-        "</h2><p>" +
-        escape(note.text).replace(/\n/g, "<br>") +
-        "</p>";
-      if (
-        note.file &&
-        !note.file.encrypted &&
-        note.file.mime?.startsWith("image/")
-      ) {
-        try {
-          const bytes = await getFile(note.file);
-          html +=
-            '<img alt="旅行照片" src="data:' +
-            note.file.mime +
-            ";base64," +
-            uni.arrayBufferToBase64(
-              bytes.buffer.slice(
-                bytes.byteOffset,
-                bytes.byteOffset + bytes.byteLength,
-              ),
-            ) +
-            '">';
-        } catch {
-          html += "<p>此照片暂时无法载入</p>";
-        }
-      }
-      html += "</article>";
-    }
-    await exportText(html + "</html>", "Tripmate-回忆册.html", "text/html");
-  });
 }
 function addCalendar(entry) {
   // #ifdef MP-WEIXIN

@@ -1,11 +1,14 @@
 import { uid, initialRecords, mergePatch, replacementPatch } from './shared.js';
 import { API_BASE } from './config.js';
+import { remapMemory } from './memories.js';
 import { createBackup, prepareRestore, remapMemberReferences } from './backup.js';
 import { rememberDeleted, localRestore, plannedEventId, placeEventData } from './planner.js';
 
 const read = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
 const write = (key, value) => localStorage.setItem(key, JSON.stringify(value));
-export const session = read('tripmate.v3.session', null);
+const savedSession = read('tripmate.v3.session', null);
+export const session = savedSession?.token && savedSession?.user?.id ? savedSession : null;
+const copyState = value => JSON.parse(JSON.stringify(value));
 let auth = session;
 export let state = null;
 let changed = () => {};
@@ -15,6 +18,7 @@ let uploadFile;
 export const onFileUpload = callback => { uploadFile = callback; };
 export let conflict = null;
 export let syncIssue = null;
+export let cloudAvailable = null;
 export const onChange = handler => { changed = handler; };
 export const identity = () => auth?.user;
 export const isLocal = () => Boolean(state?.local);
@@ -28,13 +32,37 @@ export async function request(path, method = 'GET', data, raw = false) {
   const headers = { ...(auth ? { Authorization: 'Bearer ' + auth.token } : {}) };
   if (data && !raw) headers['Content-Type'] = 'application/json';
   if (raw && data?.headers) Object.assign(headers, data.headers);
-  let response;
-  try {
-    response = await fetch(API_BASE + '/api' + path, { method, headers, body: raw ? data?.body : data ? JSON.stringify(data) : undefined, signal: AbortSignal.timeout(55_000) });
-  } catch { throw Object.assign(Error('云端暂时无法连接，改动会保存在本机等待重试'), { offline: true }); }
-  const result = raw && method === 'GET' && response.ok ? await response.blob() : await response.json().catch(() => ({ error: '云端服务等待访问授权，暂时无法连接' }));
-  if (!response.ok) throw Object.assign(Error(result.error), { status: response.status, record: result.record });
-  return result;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      cloudAvailable = false;
+      reject(Object.assign(Error('连接云端超时，可以重试。'), { offline: true }));
+      controller?.abort();
+    }, 55000);
+  });
+  async function send() {
+    let response;
+    try { response = await fetch(API_BASE + '/api' + path, {
+      method, headers, body: raw ? data?.body : data ? JSON.stringify(data) : undefined,
+      ...(controller ? { signal: controller.signal } : {})
+    }); } catch {
+      cloudAvailable = false;
+      throw Object.assign(Error('未能连接到云端行程服务，请检查网络后重试。'), { offline: true });
+    }
+    if (raw && method === 'GET' && response.ok) {
+      if ((response.headers.get('Content-Type') || '').includes('text/html')) throw Error('云端返回了网页，请稍后重试。');
+      return response.blob();
+    }
+    let result;
+    try { result = await response.json(); }
+    catch { cloudAvailable = false; throw Object.assign(Error('云端未返回行程数据，请稍后重试。'), { status: response.status, unexpectedResponse: true }); }
+    cloudAvailable = true;
+    if (!response.ok) throw Object.assign(Error(result?.error || '云端请求失败，请重试。'), { status: response.status, record: result?.record });
+    return result;
+  }
+  try { return await Promise.race([send(), timeout]); }
+  finally { clearTimeout(timer); }
 }
 export async function signIn(name) {
   if (auth) {
@@ -224,7 +252,7 @@ export async function publishLocal() {
   if (!state.local) return;
   publishing = true; changed();
   try {
-    const previous = structuredClone(state);
+    const previous = copyState(state);
     const oldSelf = previous.self.id;
     await signIn(previous.self.name);
     const progressKey = 'tripmate.v3.upload.' + previous.trip.id;
@@ -246,10 +274,12 @@ export async function publishLocal() {
     write(progressKey,progress);
     for (const row of previous.records) {
       const data = remapMemberReferences(row.data, mapping);
+      remapMemory(row.kind, row.id, data, progress.records);
       if (data.sourcePlaceId) data.sourcePlaceId = progress.records[data.sourcePlaceId]?.id || '';
       let entry = progress.records[row.id];
       const source = JSON.stringify(row.data);
-      if (entry?.done && entry.source === source) continue;
+      const isStory = row.kind === 'note' || row.kind === 'diary';
+      if (entry?.done && entry.source === source && (!isStory || entry.memoryVersion === 1)) continue;
       if (!entry) {
         entry = { id: uid() };
         progress.records[row.id] = entry;
@@ -267,6 +297,7 @@ export async function publishLocal() {
       if (JSON.stringify(result.record.data) !== JSON.stringify(data)) {
         await request('/trips/' + progress.tripId + '/records/' + entry.id, 'PATCH', { version: result.record.version, patch: replacementPatch(result.record.data, data) });
       }
+      if (isStory) entry.memoryVersion = 1;
       entry.done = true; entry.source = source;
       write(progressKey, progress);
     }
@@ -309,7 +340,7 @@ export async function importLegacy(key) {
     per: Object.fromEntries(old.members.map(name => [mapping[name], ({ '我带': 'done', '不用带': 'skip' })[item.statuses?.[name]] || 'todo']))
   });
 }
-export const exportBackup = options => createBackup(structuredClone(state), options);
+export const exportBackup = options => createBackup(copyState(state), options);
 export async function restoreBackup(data, options) {
   checkIdle();
   const result = await prepareRestore(data, { newId: uid, ...options });

@@ -8,7 +8,23 @@ export const categoryTemplates = {
   '药品类': ['个人常用药', '创可贴'],
   '其他类': ['纸巾/湿巾', '折叠衣架', '雨伞', '水杯', '收纳袋']
 };
-export const uid = () => crypto.randomUUID();
+export function uid() {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
+}
+export function validTripDates(start, end) {
+  return !start || !end || start <= end;
+}
+export function tripPeriod(start, end) {
+  if (start && end) return start === end ? start : start + ' 至 ' + end;
+  if (start) return start + ' 出发';
+  if (end) return end + ' 返程';
+  return '日期待定';
+}
 export const sharedNames = new Set(['充电宝', '充电器', '数据线', '相机', '牙膏', '洗发水', '沐浴露', '纸巾/湿巾', '折叠衣架']);
 
 export function initialRecords(memberId, makeId = uid) {

@@ -54,7 +54,7 @@ const features = [
   { key: "diary", label: "旅行日记" },
   { key: "foot", label: "足迹" },
   { key: "favorite", label: "收藏" },
-  { key: "memory", label: "总结回忆" },
+  { key: "memory", label: "旅行回忆册" },
   { key: "trash", label: "回收站" },
 ];
 function go(key) {

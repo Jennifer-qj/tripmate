@@ -164,3 +164,18 @@ test('restore activates only after all attachments have been saved and preserves
   assert.equal(store.trips().length, 2);
   assert.ok(memory.has('tripmate.v3.cache.' + originalId));
 });
+
+test('embedded browsers can join without AbortSignal.timeout and an HTML gateway never becomes a session', async t => {
+  const memory = environment(t);
+  t.mock.method(AbortSignal, 'timeout', () => { throw Error('unsupported'); });
+  const store = await import('../store.js?embedded-join');
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response('<html>gateway</html>'));
+  await assert.rejects(store.joinTrip('SYNTHETIC','同行人'), /未返回行程数据/);
+  assert.equal(store.identity(), undefined);
+  assert.equal(memory.has('tripmate.v3.session'), false);
+  fetch.mock.mockImplementation(async url => url.endsWith('/session')
+    ? Response.json({token:'session', user:{id:'friend',name:'同行人'}}) : Response.json(snapshot('joined')));
+  await store.joinTrip('SYNTHETIC','同行人');
+  assert.equal(store.state.trip.id, 'joined');
+  assert.equal(memory.get('tripmate.v3.last'), 'joined');
+});

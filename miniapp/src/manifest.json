@@ -1,8 +1,8 @@
 {
   "name": "Tripmate 一起去玩",
   "appid": "",
-  "versionName": "0.6.0",
-  "versionCode": 60,
+  "versionName": "0.7.0",
+  "versionCode": 70,
   "vueVersion": "3",
   "mp-weixin": {
     "appid": "",

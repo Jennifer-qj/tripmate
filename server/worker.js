@@ -1,4 +1,4 @@
-import { collections, initialRecords, uid, mergePatch } from '../shared.js';
+import { collections, initialRecords, uid, mergePatch, validTripDates } from '../shared.js';
 import { exchangeWechatCode, moderateText } from './integrations.js';
 import { plannedEventId } from '../planner.js';
 
@@ -54,7 +54,7 @@ async function snapshot(db, tripId, current) {
 
 async function api(request, env, url) {
   const db = env.DB;
-  if (url.pathname === '/api/health') return { ok: true, storage: Boolean(db), ai: Boolean(env.OPENAI_API_KEY), wechat: Boolean(env.WECHAT_APP_ID && env.WECHAT_APP_SECRET), moderation: env.MODERATION_PROVIDER || 'manual', version: '0.6.0' };
+  if (url.pathname === '/api/health') return { ok: true, storage: Boolean(db), ai: Boolean(env.OPENAI_API_KEY), wechat: Boolean(env.WECHAT_APP_ID && env.WECHAT_APP_SECRET), moderation: env.MODERATION_PROVIDER || 'manual', version: '0.7.0' };
   check(db, '云端存储尚未绑定', 503);
   const parts = url.pathname.split('/').filter(Boolean).slice(1);
   if (parts[0] === 'session' && parts[1] === 'wechat' && request.method === 'POST') {
@@ -104,11 +104,18 @@ async function api(request, env, url) {
     return { id: current.id, name };
   }
   if (parts[0] === 'trips' && parts.length === 1) {
-    if (request.method === 'GET') return { trips: (await many(db, 'SELECT t.* FROM tm_trips t JOIN tm_members m ON t.id=m.trip_id WHERE m.user_id=? ORDER BY t.created_at DESC LIMIT 100', current.id)).map(record) };
+    if (request.method === 'GET') {
+      const rows = await many(db, 'SELECT t.*,m.role AS member_role FROM tm_trips t JOIN tm_members m ON t.id=m.trip_id WHERE m.user_id=? ORDER BY t.created_at DESC LIMIT 100', current.id);
+      return { trips: rows.map(({member_role,...trip}) => {
+        if (member_role === 'viewer') { delete trip.code; delete trip.view_code; }
+        return record(trip);
+      }) };
+    }
     check(request.method === 'POST', '操作不存在', 405);
     const data = await body(request), id = uid(), memberId = uid();
     check(text(data.title), '请填写旅行名称');
     const settings = { title: text(data.title), place: text(data.place), startDate: text(data.startDate, 10), endDate: text(data.endDate, 10), budgetCents: 0, style: data.style === 'active' ? 'active' : 'relaxed' };
+    check(validTripDates(settings.startDate, settings.endDate), '返程日期不能早于出发日期');
     const records = data.records || initialRecords(memberId);
     check(Array.isArray(records) && records.length <= 300, '初始条目过多');
     const statements = [
@@ -129,13 +136,15 @@ async function api(request, env, url) {
     const data = await body(request), code = text(data.code, 20).replace(/[^A-Za-z0-9]/g, '').toUpperCase();
     const trip = await one(db, 'SELECT * FROM tm_trips WHERE code=? OR view_code=?', code, code);
     check(trip, '邀请码不正确，请向同行人确认', 404);
-    const count = await one(db, 'SELECT COUNT(*) n FROM tm_members WHERE trip_id=?', trip.id);
-    check(count.n < 30, '行程成员已达 30 人');
     const existing = await one(db, 'SELECT id FROM tm_members WHERE trip_id=? AND user_id=?', trip.id, current.id);
     if (!existing) {
       const placeholder = code === trip.code ? await one(db, 'SELECT id FROM tm_members WHERE trip_id=? AND user_id IS NULL AND name=?', trip.id, current.name) : null;
       const claimed = placeholder ? await db.prepare('UPDATE tm_members SET user_id=? WHERE id=? AND user_id IS NULL').bind(current.id, placeholder.id).run() : null;
-      if (!claimed?.meta.changes) await db.prepare('INSERT OR IGNORE INTO tm_members VALUES(?,?,?,?,?,?)').bind(uid(), trip.id, current.id, current.name, code === trip.view_code ? 'viewer' : 'editor', date()).run();
+      if (!claimed?.meta.changes) {
+        const added = await db.prepare('INSERT OR IGNORE INTO tm_members SELECT ?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM tm_members WHERE trip_id=?) < 30')
+          .bind(uid(), trip.id, current.id, current.name, code === trip.view_code ? 'viewer' : 'editor', date(), trip.id).run();
+        if (!added.meta.changes) check(await one(db, 'SELECT id FROM tm_members WHERE trip_id=? AND user_id=?', trip.id, current.id), '行程成员已达 30 人');
+      }
     }
     return snapshot(db, trip.id, current);
   }
@@ -205,6 +214,7 @@ async function api(request, env, url) {
     const data = await body(request), trip = await one(db, 'SELECT * FROM tm_trips WHERE id=?', tripId);
     const settings = { ...JSON.parse(trip.data), ...data.patch };
     check(text(settings.title), '行程名称不能为空');
+    if (Object.hasOwn(data.patch, 'startDate') || Object.hasOwn(data.patch, 'endDate')) check(validTripDates(settings.startDate, settings.endDate), '返程日期不能早于出发日期');
     check(Number.isSafeInteger(settings.budgetCents) && settings.budgetCents >= 0, '预算不正确');
     const result = await db.prepare('UPDATE tm_trips SET data=?,version=version+1 WHERE id=? AND version=?').bind(JSON.stringify(settings), tripId, data.version).run();
     check(result.meta.changes, '行程信息已被更新，请刷新后重试', 409);
@@ -349,7 +359,7 @@ export default {
     const url = new URL(request.url);
     if (!url.pathname.startsWith('/api/')) return new Response('Tripmate cloud service', { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
     const origin = request.headers.get('origin');
-    const allowed = !origin || origin === url.origin || origin === 'https://jennifer-qj.github.io' || /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin);
+    const allowed = !origin || origin === url.origin || ['https://jennifer-qj.github.io','capacitor://localhost','https://localhost'].includes(origin) || /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin);
     if (!allowed) return new Response('Forbidden origin', { status: 403 });
     const headers = { 'Access-Control-Allow-Origin': origin || '*', 'Access-Control-Allow-Methods': 'GET,POST,PATCH,DELETE,OPTIONS', 'Access-Control-Allow-Headers': 'Authorization,Content-Type,X-File-Name', 'Vary': 'Origin', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
