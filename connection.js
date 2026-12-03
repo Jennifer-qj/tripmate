@@ -15,7 +15,7 @@ async function check(method, id) {
   const options = { method, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer' };
   if (controller) options.signal = controller.signal;
   if (method === 'POST') {
-    options.headers = { 'Content-Type': 'application/json', Authorization: 'Tripmate-Diagnostic', 'X-Requested-With': 'Tripmate' };
+    options.headers = { 'Content-Type': 'application/json', Authorization: 'Tripmate-Diagnostic' };
     options.body = '{}';
   }
   let timer;

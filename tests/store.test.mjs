@@ -178,4 +178,15 @@ test('embedded browsers can join without AbortSignal.timeout and an HTML gateway
   await store.joinTrip('SYNTHETIC','同行人');
   assert.equal(store.state.trip.id, 'joined');
   assert.equal(memory.get('tripmate.v3.last'), 'joined');
+  const calls = [];
+  fetch.mock.mockImplementation(async (url, options) => {
+    calls.push([new URL(url, 'https://example.org').pathname, options.method]);
+    if (url.endsWith('/profile')) return Response.json({id:'friend',name:'新昵称'});
+    assert.equal(options.headers.Authorization, 'Bearer session');
+    return Response.json(snapshot('joined'));
+  });
+  await store.joinTrip('SYNTHETIC','同行人');
+  assert.deepEqual(calls.splice(0), [['/api/join','POST']]);
+  await store.joinTrip('SYNTHETIC','新昵称');
+  assert.deepEqual(calls, [['/api/profile','PATCH'],['/api/join','POST']]);
 });

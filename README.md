@@ -44,6 +44,8 @@ GitHub Pages 展示网页。云端行程、邀请码和成员保存在 Tripmate 
 
 若有自己的域名，可以为现有行程服务绑定专属子域名。在该域名直接打开网页时，网页使用本站的 `/api`。也可用 `node server/prepare-gateway.mjs` 生成独立部署目录，里面包含 Dockerfile 和网关运行所需的公开文件。在自己的 HTTPS 容器服务中以该目录作为构建源。容器监听 `PORT`，默认端口为 8080。它向现有 Tripmate 服务转发行程请求，成员、原邀请码、文件和编辑权限继续由原服务处理。容器需要出站 HTTPS，按所选供应商的费用和域名条件配置。
 
+同一部署目录也提供腾讯云 HTTP 云函数的 `scf_bootstrap`，使用 Node.js 24.11 和端口 9000。环境须允许访问现有行程服务，并有可用的 HTTPS 访问入口。体验套餐的超时和域名限制以该环境为准。
+
 绑定或部署后，先在新域名打开 `/connection.html`，再用两个测试身份在新旧入口间加入、编辑并重开同一趟测试行程。验收通过后在独立仓库设置 Actions 变量 `TRIPMATE_API_ORIGIN`（完整 HTTPS 源，如 `https://api.example.com`），重跑 Deploy Tripmate。网页版和移动端构建会一同使用该地址。删除变量并重新发布可恢复平台默认入口。
 
 ## 发布

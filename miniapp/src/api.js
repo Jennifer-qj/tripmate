@@ -175,7 +175,7 @@ export function acceptLocal(state) {
 export async function join(code, name) {
   checkIdle();
   try {
-    await login(name);
+    if (!model.auth?.token || model.auth.user?.name !== String(name ?? '').trim()) await login(name);
     model.state = await request("/join", "POST", { code });
   } catch (error) {
     if (error.offline) throw Error(error.message + ' 尚未加入，可用原邀请码重试。');

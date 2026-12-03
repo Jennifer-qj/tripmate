@@ -1,4 +1,4 @@
-import { copyFile, mkdir, mkdtemp } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { publicFiles } from './public-assets.mjs';
 
@@ -13,4 +13,8 @@ for (const file of sources) {
   await mkdir(path.dirname(target), { recursive: true });
   await copyFile(path.join(root, file), target);
 }
+// CloudBase HTTP functions use a fixed port and an absolute interpreter path.
+await writeFile(path.join(stage, 'scf_bootstrap'),
+  '#!/bin/sh\nexport PORT=9000\nexec /var/lang/node24/bin/node /var/user/server/gateway.mjs\n',
+  { mode: 0o755 });
 console.log(stage);

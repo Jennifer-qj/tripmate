@@ -105,7 +105,7 @@ export async function createTrip(data, local = false, records) {
 }
 export async function joinTrip(code, name) {
   checkIdle();
-  await signIn(name);
+  if (!auth?.token || auth.user?.name !== String(name ?? '').trim()) await signIn(name);
   state = await request('/join', 'POST', { code });
   conflict = null;
   syncIssue = null;
