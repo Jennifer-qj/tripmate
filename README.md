@@ -38,6 +38,14 @@ npm test
 
 `config.js` 仅保存公开 API 地址。本机访问自动使用同源开发 API，GitHub Pages 使用 Sites 上的 Worker API。
 
+## 手机网络与云端入口
+
+GitHub Pages 展示网页。云端行程、邀请码和成员保存在 Tripmate 的数据库中。打开[手机连接检测](https://jennifer-qj.github.io/tripmate/connection.html)可从当前浏览器分别测试读取和提交请求。检测使用专用请求标记，不携带成员身份或邀请码。
+
+若有自己的域名，可以为现有行程服务绑定专属子域名。在该域名直接打开网页时，网页使用本站的 `/api`。也可用 `node server/prepare-gateway.mjs` 生成独立部署目录，里面包含 Dockerfile 和网关运行所需的公开文件。在自己的 HTTPS 容器服务中以该目录作为构建源。容器监听 `PORT`，默认端口为 8080。它向现有 Tripmate 服务转发行程请求，成员、原邀请码、文件和编辑权限继续由原服务处理。容器需要出站 HTTPS，按所选供应商的费用和域名条件配置。
+
+绑定或部署后，先在新域名打开 `/connection.html`，再用两个测试身份在新旧入口间加入、编辑并重开同一趟测试行程。验收通过后在独立仓库设置 Actions 变量 `TRIPMATE_API_ORIGIN`（完整 HTTPS 源，如 `https://api.example.com`），重跑 Deploy Tripmate。网页版和移动端构建会一同使用该地址。删除变量并重新发布可恢复平台默认入口。
+
 ## 发布
 
 v0.6 的回收站与同地点安排处理需要配套后端。正式发布时，先应用追加数据库迁移、更新 Worker 并验证健康检查与双人数据，再更新 GitHub Pages 前端；保留成对的回退版本。不得覆盖已应用迁移。

@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { publicFiles, contentTypes } from './public-assets.mjs';
+import { sameOriginConfig } from './cloud-origin.mjs';
 const root = path.resolve(import.meta.dirname, '..');
 const target = path.resolve(process.argv[2] || path.join(root, 'cloud'));
 const hosting = JSON.parse(fs.readFileSync(path.join(target, '.openai/hosting.json'), 'utf8'));
@@ -10,11 +12,10 @@ const worker = fs.readFileSync(path.join(root,'server/worker.js'),'utf8')
   .replace(/^import .*?;\s*/gm, '')
   .replace('export default {', 'const service = {');
 const assets = {};
-const mime = {html:'text/html; charset=utf-8', css:'text/css; charset=utf-8', js:'application/javascript; charset=utf-8', webmanifest:'application/manifest+json', png:'image/png'};
-for (const name of ['index.html','styles.css','app.js','store.js','shared.js','backup.js','planner.js','memories.js','config.js','sw.js','manifest.webmanifest','icons/app-192.png','icons/app-512.png','icons/touch-180.png']) {
+for (const name of publicFiles) {
   const extension = path.extname(name).slice(1);
   const body = fs.readFileSync(path.join(root,name),extension === 'png' ? 'base64' : 'utf8');
-  assets['/'+name] = [mime[extension],body];
+  assets['/'+name] = [contentTypes[extension], name === 'config.js' ? sameOriginConfig : body];
 }
 const shell = `const assets = new Map(Object.entries(${JSON.stringify(assets)}));
 export default {

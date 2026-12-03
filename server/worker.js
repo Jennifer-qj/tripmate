@@ -54,7 +54,16 @@ async function snapshot(db, tripId, current) {
 
 async function api(request, env, url) {
   const db = env.DB;
-  if (url.pathname === '/api/health') return { ok: true, storage: Boolean(db), ai: Boolean(env.OPENAI_API_KEY), wechat: Boolean(env.WECHAT_APP_ID && env.WECHAT_APP_SECRET), moderation: env.MODERATION_PROVIDER || 'manual', version: '0.7.0' };
+  if (url.pathname === '/api/health') {
+    const probe = url.searchParams.get('check') === 'storage';
+    if (probe) {
+      check(db, '行程数据库尚未连接', 503);
+      try {
+        await db.prepare('SELECT id FROM tm_trips LIMIT 0').all();
+      } catch { throw new HttpError(503, '行程数据库暂时无法读取'); }
+    }
+    return { ok: true, storage: Boolean(db), ...(probe ? { ready: true } : {}), ai: Boolean(env.OPENAI_API_KEY), wechat: Boolean(env.WECHAT_APP_ID && env.WECHAT_APP_SECRET), moderation: env.MODERATION_PROVIDER || 'manual', version: '0.7.0' };
+  }
   check(db, '云端存储尚未绑定', 503);
   const parts = url.pathname.split('/').filter(Boolean).slice(1);
   if (parts[0] === 'session' && parts[1] === 'wechat' && request.method === 'POST') {
@@ -361,7 +370,7 @@ export default {
     const origin = request.headers.get('origin');
     const allowed = !origin || origin === url.origin || ['https://jennifer-qj.github.io','capacitor://localhost','https://localhost'].includes(origin) || /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin);
     if (!allowed) return new Response('Forbidden origin', { status: 403 });
-    const headers = { 'Access-Control-Allow-Origin': origin || '*', 'Access-Control-Allow-Methods': 'GET,POST,PATCH,DELETE,OPTIONS', 'Access-Control-Allow-Headers': 'Authorization,Content-Type,X-File-Name', 'Vary': 'Origin', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+    const headers = { 'Access-Control-Allow-Origin': origin || '*', 'Access-Control-Allow-Methods': 'GET,POST,PATCH,DELETE,OPTIONS', 'Access-Control-Allow-Headers': 'Authorization,Content-Type,X-File-Name,X-Requested-With', 'Access-Control-Max-Age': '300', 'Vary': 'Origin', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
     try {
       const result = await api(request, env, url);

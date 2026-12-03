@@ -95,23 +95,30 @@ function tripForm(local = false, copiedRecords) {
     field('place','目的地（选填）') +
     '<div class="split">' + field('startDate','出发日期（选填）','date') + field('endDate','返程日期（选填）','date') + '</div>' +
     field('style','出行节奏','select','relaxed',[['relaxed','慢慢逛'],['active','安排充实一点']]) +
-    (local ? '<p class="form-hint">保存在当前设备。之后可从“我的”上传为云端行程。</p>' : '<p class="form-hint">需要连接云端服务，邀请码加入者可以查看和共同填写。</p>'),
+    (local ? '<p class="form-hint">保存在当前设备。之后可从“我的”上传为云端行程。</p>' : '<a href="connection.html" target="_blank" rel="noopener noreferrer" id="createCheck" hidden>检测此手机的连接</a>'),
     async f => {
       if (!validTripDates(f.get('startDate'), f.get('endDate'))) throw Error('返程日期不能早于出发日期');
-      await store.createTrip(Object.fromEntries(f), local, copiedRecords); location.hash = 'home';
+      try { await store.createTrip(Object.fromEntries(f), local, copiedRecords); }
+      catch (error) {
+        if (!local && (error.offline || error.unexpectedResponse || error.status >= 500)) $('#createCheck').hidden = false;
+        throw error;
+      }
+      location.hash = 'home';
     }, '创建行程');
 }
 function joinForm(code = '') {
   showForm('加入同行人的旅行', field('name','你的昵称','text',store.identity()?.name || '',[],true) +
     field('code','邀请码','text',code,[],true) +
-    '<a id="cloudJoin" class="quiet" rel="noreferrer" hidden>从云端入口加入</a>',
+    '<a id="cloudJoin" class="quiet" rel="noreferrer" hidden>在服务域名打开</a> <a id="joinCheck" class="quiet" href="connection.html" target="_blank" rel="noopener noreferrer" hidden>检测此手机的连接</a>',
     async f => {
       const invite = f.get('code').trim();
       const alternate = $('#cloudJoin');
       alternate.hidden = true;
+      $('#joinCheck').hidden = true;
       try { await store.joinTrip(invite, f.get('name')); }
       catch (error) {
         if (error.offline || error.status >= 500 || error.unexpectedResponse) {
+          $('#joinCheck').hidden = false;
           if (location.origin !== CLOUD_ORIGIN) {
             alternate.href = CLOUD_ORIGIN + '/#join?trip=' + encodeURIComponent(invite);
             alternate.hidden = false;

@@ -16,6 +16,8 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    env:
+      VITE_TRIPMATE_API: ${{ vars.TRIPMATE_API_ORIGIN }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -42,7 +44,8 @@ jobs:
       - name: Prepare public assets
         run: |
           mkdir -p public-site
-          cp index.html styles.css app.js store.js shared.js backup.js planner.js memories.js config.js sw.js manifest.webmanifest public-site/
+          cp index.html connection.html connection.js styles.css app.js store.js shared.js backup.js planner.js memories.js sw.js manifest.webmanifest public-site/
+          node server/write-pages-config.mjs public-site/config.js
           cp -R icons public-site/icons
           cp -R miniapp/dist/build/h5 public-site/mobile
       - uses: actions/upload-pages-artifact@v3

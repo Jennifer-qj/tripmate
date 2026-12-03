@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#eff5ef">
+<title>行程服务连接检测 · Tripmate</title>
+<link rel="stylesheet" href="styles.css?v=7">
+<style>
+.connection-check { max-width: 38rem; margin: 0 auto; padding: 2rem 1rem; }
+.connection-check h1 { font-size: 1.65rem; margin: 1.4rem 0 .5rem; }
+.connection-check dl { margin: 1rem 0; }
+.connection-check dl div { padding: .85rem 0; border-bottom: 1px solid #dce5dc; }
+.connection-check dt { font-weight: 650; }
+.connection-check dd { margin: .25rem 0 0; overflow-wrap: anywhere; }
+.connection-check .actions { margin-top: 1rem; }
+.connection-check #advice { line-height: 1.6; }
+</style>
+</head>
+<body><main class="connection-check">
+<a href="./">返回 Tripmate</a>
+<h1>这台手机能连上行程吗？</h1>
+<p>检测会读取服务状态，并发送一次空的测试请求。无需填写昵称或邀请码。</p>
+<section class="card" aria-live="polite">
+<dl><div><dt>行程服务</dt><dd id="readResult">等待检测</dd></div>
+<div><dt>提交请求</dt><dd id="postResult">等待检测</dd></div></dl>
+<p id="advice"></p><small id="reference"></small>
+<div class="actions"><button id="retry" class="button" type="button">重新检测</button><button id="copyResult" class="button secondary" type="button" hidden>复制结果</button></div>
+</section>
+<p><a id="direct" target="_blank" rel="noopener noreferrer" hidden>单独打开服务状态</a></p>
+<noscript>请在支持 JavaScript 的浏览器中运行检测。</noscript>
+</main><script type="module" src="connection.js"></script></body></html>
