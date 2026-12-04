@@ -1,11 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash, randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import { randomBytes } from 'node:crypto';
 import { createTencentStorage, fileQueries, statementId } from '../server/tencent-storage.mjs';
 import { registeredQueries } from '../server/tencent-schema.mjs';
-import { handleTransition } from '../server/sites-transition.mjs';
+import { forwardTripmate } from '../server/sites-bridge.mjs';
 
 test('Tencent sends separate bound values and preserves attachment bytes across chunks', async () => {
   const pieces = new Map(), calls = [], bytes = randomBytes(800000);
@@ -38,30 +36,22 @@ test('Tencent sends separate bound values and preserves attachment bytes across 
   assert.ok(catalog.some(x=>x.query.includes("data::jsonb #>> '{moderation,status}'")));
 });
 
-test('original store stays writable until freeze and rejects even in-flight writes after it',async t=>{
-  const sql=new DatabaseSync(':memory:');t.after(()=>sql.close());
-  for(const f of ['schema.sql','migrations/0001_sessions.sql','migrations/0002_transfer_state.sql']) sql.exec(readFileSync(new URL('../server/'+f,import.meta.url),'utf8'));
-  const token=randomBytes(32).toString('hex');
-  const prepare=(text,args=[])=>({
-    bind(...next){return prepare(text,next)}, async first(){return sql.prepare(text).get(...args)},
-    async all(){return {results:sql.prepare(text).all(...args)}},run(){return sql.prepare(text).run(...args)}
-  });
-  const DB={prepare,async batch(stmts){sql.exec('BEGIN');try{for(const s of stmts)s.run();sql.exec('COMMIT')}catch(e){sql.exec('ROLLBACK');throw e}}};
-  const env={DB,TRIPMATE_TRANSFER_DIGEST:createHash('sha256').update(token).digest('hex'),TRIPMATE_TRANSFER_UNTIL:new Date(Date.now()+60000).toISOString()};
-  const call=(path,options={})=>handleTransition(new Request('https://old.example'+path,options),env);
-  const admin='/internal/tripmate-transfer', headers={Authorization:'Bearer '+token,'Content-Type':'application/json'};
-  assert.equal((await call(admin)).status,404);
-  assert.equal((await call(admin+'?table=sqlite_schema',{headers})).status,400);
-  assert.equal(await call('/api/join',{method:'POST'}),null);
-  const change=phase=>call(admin,{method:'POST',headers,body:JSON.stringify({phase})});
-  assert.equal((await change('tencent')).status,409);
-  await change('paused');
-  assert.equal((await call('/api/join',{method:'POST'})).status,503);
-  assert.throws(()=>sql.exec("INSERT INTO tm_likes VALUES ('post','user')"),/migration in progress/);
-  assert.deepEqual((await (await call(admin+'?table=tm_likes',{headers})).json()).rows,[]);
-  await change('live');
-  sql.exec("INSERT INTO tm_likes VALUES ('post','user')");
-  await change('paused');await change('tencent');
-  assert.equal((await change('live')).status,409);
-  assert.throws(()=>sql.exec('DELETE FROM tm_likes'),/migration in progress/);
+test('the old website only forwards Tripmate API calls and never serves a migration export', async () => {
+  const target='https://new.example/tripmate',old='https://old.example',received=[];
+  const send=async(url,init)=>{
+    received.push({url,init});
+    return Response.json({ok:true});
+  };
+  const call=(path,init)=>forwardTripmate(new Request(old+path,init),target,send);
+  assert.equal(await call('/internal/tripmate-transfer?table=tm_users'),null);
+  assert.equal((await call('/api/trips',{headers:{Origin:'https://other.example'}})).status,403);
+  assert.equal(received.length,0);
+  const res=await call('/api/join',{method:'POST',headers:{Origin:old,Authorization:'Bearer example',Cookie:'private'},body:'{}'});
+  assert.equal(res.headers.get('Access-Control-Allow-Origin'),old);
+  assert.equal(received[0].url,target+'/api/join');
+  assert.equal(received[0].init.headers.get('Authorization'),'Bearer example');
+  assert.equal(received[0].init.headers.get('Cookie'),null);
+  assert.equal(received[0].init.redirect,'manual');
+  const redirected=await forwardTripmate(new Request(old+'/api/trips'),target,async()=>Response.redirect('https://other.example'));
+  assert.equal(redirected.status,502);assert.equal(redirected.headers.get('Location'),null);
 });

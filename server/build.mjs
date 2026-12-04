@@ -1,17 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { publicFiles, contentTypes } from './public-assets.mjs';
-import { sameOriginConfig } from './cloud-origin.mjs';
+import { defaultOrigin, sameOriginConfig } from './cloud-origin.mjs';
 const root = path.resolve(import.meta.dirname, '..');
 const target = path.resolve(process.argv[2] || path.join(root, 'cloud'));
 const hosting = JSON.parse(fs.readFileSync(path.join(target, '.openai/hosting.json'), 'utf8'));
-const shared = fs.readFileSync(path.join(root, 'shared.js'), 'utf8');
-const planner = fs.readFileSync(path.join(root, 'planner.js'), 'utf8');
-const integrations = fs.readFileSync(path.join(root,'server/integrations.js'),'utf8');
-const transition = fs.readFileSync(path.join(root,'server/sites-transition.mjs'),'utf8');
-const worker = fs.readFileSync(path.join(root,'server/worker.js'),'utf8')
-  .replace(/^import .*?;\s*/gm, '')
-  .replace('export default {', 'const service = {');
+const bridge = fs.readFileSync(path.join(root,'server/sites-bridge.mjs'),'utf8');
 const assets = {};
 for (const name of publicFiles) {
   const extension = path.extname(name).slice(1);
@@ -20,11 +14,10 @@ for (const name of publicFiles) {
 }
 const shell = `const assets = new Map(Object.entries(${JSON.stringify(assets)}));
 export default {
-  async fetch(request, env) {
+  async fetch(request) {
     const path = new URL(request.url).pathname;
-    const routed = await handleTransition(request,env);
+    const routed = await forwardTripmate(request,${JSON.stringify(defaultOrigin)});
     if (routed) return routed;
-    if (path.startsWith('/api/')) return service.fetch(request,env);
     const asset = assets.get(path === '/' ? '/index.html' : path);
     if (!asset || !['GET','HEAD'].includes(request.method)) return new Response('Not found',{status:404});
     const [type,source] = asset;
@@ -32,7 +25,7 @@ export default {
     return new Response(body,{headers:{'Content-Type':type,'Cache-Control':'no-cache','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
   }
 };`;
-const bundle = [shared, planner, integrations, worker, transition, shell].join('\n');
+const bundle = [bridge, shell].join('\n');
 for (const dir of ['dist/server', 'dist/.openai', 'drizzle/meta', 'worker']) fs.mkdirSync(path.join(target, dir), { recursive: true });
 fs.writeFileSync(path.join(target, 'worker/index.js'), bundle);
 fs.writeFileSync(path.join(target, 'dist/server/index.js'), bundle);
