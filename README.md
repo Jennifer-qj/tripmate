@@ -4,7 +4,7 @@ Tripmate 让同行人共用一份行李清单、行程和旅行回忆册。[打�
 
 新建行程时填写昵称和行程名称即可，目的地和日期可以以后补。同行人用同一编辑邀请码加入，清单和回忆保存在同一云端行程。也可以先在本机整理，再上传行程并发出邀请。
 
-v0.7 加入按站点速记、同行人署名补记、草稿恢复、按日期回看与精选图文导出。网页遇到跨站连接故障时，加入窗口提供使用同一行程服务的备用入口。[云端入口](https://tripmate-jennifer-live.eupqzrnctdgj.chatgpt.site/)
+v0.7 加入按站点速记、同行人署名补记、草稿恢复、按日期回看与精选图文导出。加入窗口也可以打开同一行程的腾讯云入口。
 
 微信小程序和 H5 共用 `miniapp/` 的界面与数据层，Android、iOS 容器嵌入同一份编译资源。工程、备份与预览的使用步骤见[试用说明](LOCAL-RELEASE.md)。
 
@@ -36,17 +36,17 @@ npm test
 
 打开 http://127.0.0.1:4173 。本机服务使用 Node 内置 SQLite，数据库和附件位于被忽略的 `.local/`。`PORT` 和 `TRIPMATE_DATA_DIR` 可覆盖端口和数据目录。
 
-`config.js` 仅保存公开 API 地址。本机访问自动使用同源开发 API，GitHub Pages 使用 Sites 上的 Worker API。
+`config.js` 仅保存公开 API 地址。本机访问自动使用同源开发 API，GitHub Pages 和小程序工程使用腾讯云上海的 Tripmate API。
 
 ## 手机网络与云端入口
 
 GitHub Pages 展示网页。云端行程、邀请码和成员保存在 Tripmate 的数据库中。打开[手机连接检测](https://jennifer-qj.github.io/tripmate/connection.html)可从当前浏览器分别测试读取和提交请求。检测使用专用请求标记，不携带成员身份或邀请码。
 
-若有自己的域名，可以为现有行程服务绑定专属子域名。在该域名直接打开网页时，网页使用本站的 `/api`。也可用 `node server/prepare-gateway.mjs` 生成独立部署目录，里面包含 Dockerfile 和网关运行所需的公开文件。在自己的 HTTPS 容器服务中以该目录作为构建源。容器监听 `PORT`，默认端口为 8080。它向现有 Tripmate 服务转发行程请求，成员、原邀请码、文件和编辑权限继续由原服务处理。容器需要出站 HTTPS，按所选供应商的费用和域名条件配置。
+腾讯云第二代 HTTP 云函数 `tripmate-gateway` 在 `/tripmate` 提供服务。它使用 CloudBase PostgreSQL 私有表保存行程和附件。数据库的事务函数只接受已登记的后端语句，并验证 Tripmate 专用服务凭据。公开网站只持有 API 地址。
 
-同一部署目录也提供腾讯云 HTTP 云函数的 `scf_bootstrap`，使用 Node.js 24.11 和端口 9000。环境须允许访问现有行程服务，并有可用的 HTTPS 访问入口。体验套餐的超时和域名限制以该环境为准。
+部署时，先用 `server/tencent-schema.mjs` 的 `installSql` 注册本版本的 SQL。它接收专用凭据的 SHA-256 摘要。再运行 `node server/prepare-gateway.mjs` 生成云函数目录，按 `server/cloudbaserc.json` 部署。将 `TRIPMATE_ENV_ID`、`TRIPMATE_PUBLISHABLE_KEY` 和 `TRIPMATE_SERVICE_KEY` 配置到云函数环境变量。Node.js 24.11 启动脚本在端口 9000 接收请求。
 
-绑定或部署后，先在新域名打开 `/connection.html`，再用两个测试身份在新旧入口间加入、编辑并重开同一趟测试行程。验收通过后在独立仓库设置 Actions 变量 `TRIPMATE_API_ORIGIN`（完整 HTTPS 源，如 `https://api.example.com`），重跑 Deploy Tripmate。网页版和移动端构建会一同使用该地址。删除变量并重新发布可恢复平台默认入口。
+更新服务后，在手机连接检测页测试读写，再用两个身份验证加入、编辑及重新打开同一行程。GitHub Actions 变量 `TRIPMATE_API_ORIGIN` 可覆盖网页版和移动端的默认地址，支持 HTTPS 域名和 `/tripmate` 路径。
 
 ## 发布
 
@@ -54,7 +54,7 @@ v0.6 的回收站与同地点安排处理需要配套后端。正式发布时，
 
 GitHub Actions 仅发布网页所需静态资源，自动执行脚本语法与分账逻辑测试。服务端源码存放在 `server/`，不会作为网页静态文件分发。
 
-云端服务使用 Cloudflare Worker、D1 和 R2，由 Sites 托管，项目 ID 为 `appgprj_6b0d4b9caef48191b7be11a4f4e8df07`。构建命令为 `node server/build.mjs <云端项目目录>`，输出 Worker 和数据库迁移，按 Sites 流程同步源码及部署。修改数据表时新增迁移，不覆盖已应用迁移。
+旧邀请链接由原 Sites 项目的 Worker 转发到腾讯云。原 D1 和 R2 保留迁移时的数据。维护兼容入口时使用 `node server/build.mjs <云端项目目录>` 生成该项目的 Worker 和数据库迁移。
 
 服务端环境变量见 `.env.example`。模型 API 密钥只配置在云端环境变量中。附件密码只能由保存者自行保管，服务端无法重置。网页关闭后的提醒由导入的系统日历执行。
 

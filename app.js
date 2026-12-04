@@ -119,7 +119,7 @@ function joinForm(code = '') {
       catch (error) {
         if (error.offline || error.status >= 500 || error.unexpectedResponse) {
           $('#joinCheck').hidden = false;
-          if (location.origin !== CLOUD_ORIGIN) {
+          if (location.origin !== new URL(CLOUD_ORIGIN).origin) {
             alternate.href = CLOUD_ORIGIN + '/#join?trip=' + encodeURIComponent(invite);
             alternate.hidden = false;
           }

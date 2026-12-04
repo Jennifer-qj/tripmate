@@ -14,7 +14,7 @@ import {
   placeEventData,
 } from "../../planner.js";
 
-let apiOrigin = "https://tripmate-jennifer-live.eupqzrnctdgj.chatgpt.site";
+let apiOrigin = "https://cloudrise-quest-d3fkj7urcb60d66a-1353186896.ap-shanghai.app.tcloudbase.com/tripmate";
 // #ifdef H5
 if (["localhost", "127.0.0.1"].includes(location.hostname) && !globalThis.Capacitor?.isNativePlatform?.()) apiOrigin = "";
 // #endif

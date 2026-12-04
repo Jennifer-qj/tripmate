@@ -1,12 +1,14 @@
-// Stateless Tripmate entry point for a separately owned HTTPS host. There is one upstream database.
+// Both transports run the same application API. The Tencent deployment uses its own durable store.
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { defaultOrigin, sameOriginConfig } from './cloud-origin.mjs';
+import { defaultOrigin, gatewayPath, sameOriginConfig } from './cloud-origin.mjs';
 import { publicFiles, contentTypes } from './public-assets.mjs';
+import worker from './worker.js';
+import { createTencentStorage } from './tencent-storage.mjs';
 
 const assets = new Map(publicFiles.map(name => [name, {
   type: contentTypes[extname(name).slice(1)],
@@ -17,7 +19,7 @@ const methods = ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'];
 const forwardedHeaders = ['authorization', 'content-type', 'x-file-name'];
 const maxBytes = 8000000;
 
-export function createGateway(upstream = defaultOrigin) {
+export function createGateway(upstream = defaultOrigin, nativeBindings = null) {
   const base = new URL(upstream);
   return http.createServer(async (req, res) => {
     function error(status, message) {
@@ -26,6 +28,11 @@ export function createGateway(upstream = defaultOrigin) {
     }
     if (!req.url.startsWith('/') || req.url.startsWith('//') || req.url.includes('\\')) return error(400,'地址无效');
     const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === gatewayPath) {
+      res.writeHead(308, {Location: gatewayPath + '/' + url.search, 'Cache-Control':'no-store'});
+      return res.end();
+    }
+    if (url.pathname.startsWith(gatewayPath + '/')) url.pathname = url.pathname.slice(gatewayPath.length);
     if (!url.pathname.startsWith('/api/')) {
       const asset = assets.get(url.pathname === '/' ? 'index.html' : url.pathname.slice(1));
       if (!asset || !['GET','HEAD'].includes(req.method)) return error(404,'页面不存在');
@@ -61,9 +68,10 @@ export function createGateway(upstream = defaultOrigin) {
         body = Buffer.concat(chunks);
       }
       const target = new URL(base);
-      target.pathname = url.pathname;
+      target.pathname = nativeBindings ? url.pathname : base.pathname.replace(/\/$/,'') + url.pathname;
       target.search = url.search;
-      const reply = await fetch(target, {method:req.method, headers, body, redirect:'manual', signal:controller.signal});
+      const request = new Request(target, {method:req.method, headers, body, redirect:'manual', signal:controller.signal});
+      const reply = nativeBindings ? await worker.fetch(request, nativeBindings) : await fetch(request);
       if (reply.status >= 300 && reply.status < 400) return error(502,'原行程服务返回跳转，请检查服务入口');
       for (const key of ['content-type','content-disposition','x-content-type-options']) {
         if (reply.headers.has(key)) res.setHeader(key, reply.headers.get(key));
@@ -72,12 +80,16 @@ export function createGateway(upstream = defaultOrigin) {
       if (reply.body) await pipeline(Readable.fromWeb(reply.body),res);
       else res.end();
     } catch {
-      if (!res.headersSent && !res.destroyed) error(controller.signal.aborted ? 504 : 502,'服务入口暂时连不到原行程服务');
+      if (!res.headersSent && !res.destroyed) error(controller.signal.aborted ? 504 : 502,'行程服务暂时无法完成请求');
       else if (!res.destroyed) res.destroy();
     } finally { clearTimeout(timeout); res.off('close',stop); }
   });
 }
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const port = Number(process.env.PORT || 8080);
-  createGateway().listen(port,'0.0.0.0',()=>console.log('Tripmate gateway listening on '+port));
+  const env = process.env;
+  const bindings = env.TRIPMATE_STORAGE === 'tencent' ? {
+    ...env, ...createTencentStorage(env.TRIPMATE_ENV_ID, env.TRIPMATE_PUBLISHABLE_KEY, env.TRIPMATE_SERVICE_KEY)
+  } : null;
+  createGateway(defaultOrigin, bindings).listen(port,'0.0.0.0',()=>console.log('Tripmate gateway listening on '+port));
 }

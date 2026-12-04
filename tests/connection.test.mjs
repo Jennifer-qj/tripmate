@@ -7,6 +7,7 @@ import worker from '../server/worker.js';
 
 test('published Pages uses its configured HTTPS service and the default remains compatible', () => {
   assert.equal(cloudOrigin('  '),defaultOrigin);
+  assert.equal(cloudOrigin('https://api.trip.example/tripmate/'), 'https://api.trip.example/tripmate');
   assert.match(pagesConfig('https://api.trip.example/'),/https:\/\/api\.trip\.example/);
   for (const invalid of ['http://trip.example','https://name:password@trip.example','https://trip.example/a','https://trip.example/?token=abc']) assert.throws(()=>cloudOrigin(invalid));
 });
@@ -40,8 +41,14 @@ test('a separately hosted gateway serves a same-origin app and preserves authent
     return 'http://127.0.0.1:'+server.address().port;
   };
   const backend=await listen(upstream), entry=await listen(createGateway(backend));
-  const config=await (await fetch(entry+'/config.js')).text();
-  assert.ok(config.includes('CLOUD_ORIGIN = location.origin'));assert.ok(config.includes("API_BASE = ''"));
+  for (const prefix of ['', '/tripmate']) {
+    const configURL=entry+prefix+'/config.js';
+    const source=await (await fetch(configURL)).text();
+    const config=await import('data:text/javascript,'+encodeURIComponent(source.replace('import.meta.url',JSON.stringify(configURL))));
+    assert.equal(config.API_BASE,entry+prefix);
+  }
+  const canonical=await fetch(entry+'/tripmate?x=1',{redirect:'manual'});
+  assert.equal(canonical.headers.get('location'),'/tripmate/?x=1');
   assert.ok((await (await fetch(entry+'/')).text()).includes('Tripmate'));
   assert.ok((await (await fetch(entry+'/connection.html')).text()).includes('提交请求'));
   assert.equal((await fetch(entry+'/server/worker.js')).status,404);
@@ -51,7 +58,8 @@ test('a separately hosted gateway serves a same-origin app and preserves authent
   const pre=await fetch(entry+'/api/join',{method:'OPTIONS',headers:{Origin:origin}});
   assert.equal(pre.status,204);assert.equal(pre.headers.get('Access-Control-Allow-Origin'),origin);assert.equal(seen.length,0);
   const data=Buffer.from([255,0,1,54]);
-  const upload=await fetch(entry+'/api/trips/test/files',{method:'POST',body:data,headers:{Origin:origin,'Content-Type':'application/octet-stream','X-File-Name':'pic.png',Authorization:'Bearer synthetic-test-value',Cookie:'ignore-me'}});
+  const upload=await fetch(entry+'/tripmate/api/trips/test/files',{method:'POST',body:data,headers:{Origin:origin,'Content-Type':'application/octet-stream','X-File-Name':'pic.png',Authorization:'Bearer synthetic-test-value',Cookie:'ignore-me'}});
+  assert.equal(seen[0][0],'/api/trips/test/files');
   assert.deepEqual(Buffer.from(await upload.arrayBuffer()),Buffer.from([0,9,255]));
   assert.equal(seen[0][2].authorization,'Bearer synthetic-test-value');assert.equal(seen[0][2].cookie,undefined);
   assert.deepEqual(seen[0][3],data);

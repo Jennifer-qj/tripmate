@@ -20,3 +20,6 @@
 !server/gateway.mjs
 !server/cloud-origin.mjs
 !server/public-assets.mjs
+!server/worker.js
+!server/integrations.js
+!server/tencent-storage.mjs

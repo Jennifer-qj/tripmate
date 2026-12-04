@@ -1,0 +1,12 @@
+{
+  "functions": [
+    {
+      "name": "tripmate-gateway",
+      "type": "HTTP",
+      "runtime": "Nodejs24.11",
+      "memorySize": 1024,
+      "timeout": 55,
+      "installDependency": false
+    }
+  ]
+}

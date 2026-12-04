@@ -8,6 +8,7 @@ const hosting = JSON.parse(fs.readFileSync(path.join(target, '.openai/hosting.js
 const shared = fs.readFileSync(path.join(root, 'shared.js'), 'utf8');
 const planner = fs.readFileSync(path.join(root, 'planner.js'), 'utf8');
 const integrations = fs.readFileSync(path.join(root,'server/integrations.js'),'utf8');
+const transition = fs.readFileSync(path.join(root,'server/sites-transition.mjs'),'utf8');
 const worker = fs.readFileSync(path.join(root,'server/worker.js'),'utf8')
   .replace(/^import .*?;\s*/gm, '')
   .replace('export default {', 'const service = {');
@@ -21,6 +22,8 @@ const shell = `const assets = new Map(Object.entries(${JSON.stringify(assets)}))
 export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
+    const routed = await handleTransition(request,env);
+    if (routed) return routed;
     if (path.startsWith('/api/')) return service.fetch(request,env);
     const asset = assets.get(path === '/' ? '/index.html' : path);
     if (!asset || !['GET','HEAD'].includes(request.method)) return new Response('Not found',{status:404});
@@ -29,7 +32,7 @@ export default {
     return new Response(body,{headers:{'Content-Type':type,'Cache-Control':'no-cache','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
   }
 };`;
-const bundle = [shared, planner, integrations, worker, shell].join('\n');
+const bundle = [shared, planner, integrations, worker, transition, shell].join('\n');
 for (const dir of ['dist/server', 'dist/.openai', 'drizzle/meta', 'worker']) fs.mkdirSync(path.join(target, dir), { recursive: true });
 fs.writeFileSync(path.join(target, 'worker/index.js'), bundle);
 fs.writeFileSync(path.join(target, 'dist/server/index.js'), bundle);
