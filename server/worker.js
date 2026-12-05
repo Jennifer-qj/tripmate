@@ -1,6 +1,7 @@
 import { collections, initialRecords, uid, mergePatch, validTripDates } from '../shared.js';
 import { exchangeWechatCode, moderateText } from './integrations.js';
-import { plannedEventId } from '../planner.js';
+import { plannedEventId, planningDateError, amapPin } from '../planner.js';
+import { ticketEvent } from '../tickets.js';
 
 class HttpError extends Error {
   constructor(status, message, extra = {}) { super(message); this.status = status; this.extra = extra; }
@@ -41,6 +42,13 @@ function validateData(kind, data) {
     check(Number.isSafeInteger(data.amountCents) && data.amountCents > 0 && data.amountCents < 100_000_000, '金额必须大于零且低于一百万元');
     check(Array.isArray(data.participants) && data.participants.length > 0, '请选择分摊成员');
   }
+  if (kind === 'event' && data.journeyLeg) {
+    try { ticketEvent(data); } catch (error) { throw new HttpError(400, error.message); }
+  }
+  if (kind === 'place' && data.mapURL) {
+    try { check(amapPin(data.mapURL) === data.mapURL, '高德链接格式不正确'); }
+    catch { throw new HttpError(400, '请填写有效的高德地图链接'); }
+  }
   if (kind === 'item') check(['everyone', 'shared'].includes(data.type), '请选择携带方式');
   if (kind === 'place' && data.lat !== undefined) check(Number.isFinite(data.lat) && Number.isFinite(data.lng) && Math.abs(data.lat) <= 90 && Math.abs(data.lng) <= 180, '地点坐标不正确');
 }
@@ -62,7 +70,7 @@ async function api(request, env, url) {
         await db.prepare('SELECT id FROM tm_trips LIMIT 0').all();
       } catch { throw new HttpError(503, '行程数据库暂时无法读取'); }
     }
-    return { ok: true, storage: Boolean(db), ...(probe ? { ready: true } : {}), ai: Boolean(env.OPENAI_API_KEY), wechat: Boolean(env.WECHAT_APP_ID && env.WECHAT_APP_SECRET), moderation: env.MODERATION_PROVIDER || 'manual', version: '0.7.0' };
+    return { ok: true, storage: Boolean(db), ...(probe ? { ready: true } : {}), ai: Boolean(env.OPENAI_API_KEY), wechat: Boolean(env.WECHAT_APP_ID && env.WECHAT_APP_SECRET), moderation: env.MODERATION_PROVIDER || 'manual', version: '0.8.0' };
   }
   check(db, '云端存储尚未绑定', 503);
   const parts = url.pathname.split('/').filter(Boolean).slice(1);
@@ -124,6 +132,11 @@ async function api(request, env, url) {
     const data = await body(request), id = uid(), memberId = uid();
     check(text(data.title), '请填写旅行名称');
     const settings = { title: text(data.title), place: text(data.place), startDate: text(data.startDate, 10), endDate: text(data.endDate, 10), budgetCents: 0, style: data.style === 'active' ? 'active' : 'relaxed' };
+    if (Object.hasOwn(data, 'planningMode')) {
+      settings.planningMode = data.planningMode;
+      const error = planningDateError(settings);
+      check(!error, error);
+    }
     check(validTripDates(settings.startDate, settings.endDate), '返程日期不能早于出发日期');
     const records = data.records || initialRecords(memberId);
     check(Array.isArray(records) && records.length <= 300, '初始条目过多');
@@ -221,7 +234,13 @@ async function api(request, env, url) {
     if (request.method === 'GET') return snapshot(db, tripId, current);
     check(request.method === 'PATCH' && self.role === 'owner', '仅发起人可修改行程信息', 403);
     const data = await body(request), trip = await one(db, 'SELECT * FROM tm_trips WHERE id=?', tripId);
-    const settings = { ...JSON.parse(trip.data), ...data.patch };
+    const before = JSON.parse(trip.data);
+    const settings = { ...before, ...data.patch };
+    const datesChanged = ['startDate','endDate'].some(key => Object.hasOwn(data.patch, key));
+    if (Object.hasOwn(data.patch, 'planningMode') || (settings.planningMode && datesChanged)) {
+      const error = planningDateError(settings, before);
+      check(!error, error);
+    }
     check(text(settings.title), '行程名称不能为空');
     if (Object.hasOwn(data.patch, 'startDate') || Object.hasOwn(data.patch, 'endDate')) check(validTripDates(settings.startDate, settings.endDate), '返程日期不能早于出发日期');
     check(Number.isSafeInteger(settings.budgetCents) && settings.budgetCents >= 0, '预算不正确');

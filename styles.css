@@ -1,10 +1,9 @@
 
-@import url('https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&display=swap');
 :root {
   --ink:#243b32; --muted:#63766e; --green:#346b52; --green-soft:#e7f0e9;
   --peach:#f7e2d6; --paper:#f6f8f4; --line:#dce5dc; --red:#a74635;
   --shadow:0 14px 45px #233f3010;
-  font-family:'Noto Sans SC',system-ui,-apple-system,'Microsoft YaHei',sans-serif;
+  font-family:system-ui,-apple-system,'PingFang SC','Microsoft YaHei','Noto Sans SC',sans-serif;
   color:var(--ink); background:var(--paper); font-size:16px;
 }
 * {box-sizing:border-box}
@@ -229,3 +228,22 @@ dialog::backdrop {background:#203b325c;backdrop-filter:blur(4px)}
 .moment-card { margin-bottom:.75rem }.memory-voice { margin:1rem 0;border-left:3px solid #a4c4ac;padding-left:1rem }
 .memory-voice p { white-space:pre-wrap;overflow-wrap:anywhere;margin:.35rem 0 }.pick-moment { display:flex;align-items:center;gap:.45rem;white-space:nowrap;font-size:.9rem }
 .pick-moment input {width:1.1rem;height:1.1rem;accent-color:#346b52}.book-tools button:disabled {opacity:.55}
+
+.plan-options { border:0; margin:4px 0 16px; padding:0; min-width:0; }
+.plan-options legend { margin-bottom:8px; font-weight:650; }
+.plan-options > div { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+.plan-options .mode-choice { display:flex; align-items:flex-start; gap:8px; margin:0; padding:12px; border:1px solid #cbd8cf; border-radius:12px; cursor:pointer; }
+.mode-choice:has(input:checked) { background:#e9f3e9; outline:2px solid #477257; outline-offset:-2px; }
+.mode-choice input[type=radio] { width:16px; height:16px; min-height:0; margin:3px 0 0; flex:none; accent-color:#365f49; }
+.mode-choice strong,.mode-choice small { display:block; }
+.mode-choice small { margin-top:4px; line-height:1.45; color:#4e655a; font-size:.82rem; }
+.wish-panel,.travel-tickets,.map-stops { margin:18px 0; }
+.wish-panel { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; background:linear-gradient(110deg,#edf4e7,#fbf7eb); }
+.wish-panel p,.ticket-row p { margin:.35rem 0; color:#4e655a; }
+.ticket-row,.map-stops li { display:flex; gap:12px; align-items:center; justify-content:space-between; padding:10px 0; border-bottom:1px solid #dce5dd; }
+.travel-tickets .actions { margin-top:12px; }
+.map-stops summary { font-weight:650;cursor:pointer; }
+.map-stops ol { margin:12px 0; padding:0; counter-reset:stop; }
+.map-stops li { justify-content:flex-start;counter-increment:stop; }
+.map-stops li:before { content:counter(stop); color:#51735b; }
+.map-stops li a { margin-left:auto; }

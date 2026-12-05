@@ -1,6 +1,6 @@
 export const publicFiles = [
   'index.html', 'connection.html', 'connection.js', 'styles.css', 'app.js',
-  'store.js', 'shared.js', 'backup.js', 'planner.js', 'memories.js',
+  'store.js', 'shared.js', 'backup.js', 'planner.js', 'tickets.js', 'memories.js',
   'config.js', 'sw.js', 'manifest.webmanifest',
   'icons/app-192.png', 'icons/app-512.png', 'icons/touch-180.png'
 ];

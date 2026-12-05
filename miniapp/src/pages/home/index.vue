@@ -32,7 +32,7 @@
         ><view class="row" style="margin-top: 16px"
           ><button v-if="writable()" class="primary" @click="momentSource = {}">记一刻</button
           ><button @click="tool('memory')">旅行回忆册</button
-          ><button @click="editTrip">编辑行程</button
+          ><button v-if="model.state.self.role === 'owner'" @click="editTrip">编辑行程 · {{ planningMode(model.state.trip.data) === 'detailed' ? '按天细排' : '先攒想法' }}</button
           >
           <!-- #ifdef MP-WEIXIN -->
           <template v-if="model.state.trip.code && !model.state.local">
@@ -49,8 +49,15 @@
           ><button @click="joinTrip()">加入行程</button></view
         ></view
       >
+      <view v-if="planningMode(model.state.trip.data) === 'flexible'" class="card stack">
+        <text class="subtitle">我们想去哪儿</text>
+        <text class="muted">{{ rows('place').length ? '已收下 ' + rows('place').length + ' 个地点' : '先记一个店名、一条街，或一个想去的城市。' }}</text>
+        <view class="row"><button v-if="writable()" class="primary" @click="tool('route','add=1')">记个地点</button>
+          <button @click="tool('route')">全部地点</button>
+          <button v-if="commonPlaces.length" @click="tool('route','filter=mutual')">共同想去 · {{ commonPlaces.length }}</button></view>
+      </view>
       <view class="card"
-        ><text class="subtitle">按天安排</text
+        ><view class="row between"><text class="subtitle">按天安排</text><button v-if="writable()" @click="addEvent">{{ agendaDate ? '添加当天安排' : '添加安排' }}</button></view
         ><view class="row" style="margin: 14px 0">
           <button :class="{ primary: !agendaDate }" @click="agendaDate = ''">
             全部日期
@@ -69,9 +76,7 @@
         >
           移动当天安排
         </button>
-        <text class="muted"
-          >未填写时长的旧安排按 60 分钟检查，预留时间由你填写。</text
-        >
+        <button v-if="!days.length && model.state.self.role === 'owner'" @click="editTrip">定出发日和返程日</button>
         <view v-if="issues.length" class="notice"
           ><text>{{ issues.length }} 项安排提醒</text
           ><view
@@ -81,8 +86,18 @@
             >{{ issue.message }}</view
           ></view
         >
-        <text v-else class="muted">没有发现时间重叠或日期问题。</text></view
+        </view
       >
+      <view class="card stack">
+        <view class="row between"><text class="subtitle">去程与返程</text><button v-if="writable()" @click="importTicket">粘贴车票通知</button></view>
+        <text v-if="!tickets.length" class="muted">买好票后，在这里补开车时间和车站。</text>
+        <view v-for="ticket in tickets" :key="ticket.id" class="item">
+          <text>{{ ticket.title }}</text><text class="muted">{{ ticket.date }} {{ ticket.time }} 出发</text>
+          <text v-if="ticket.arrivalTime" class="muted">{{ ticket.arrivalDate }} {{ ticket.arrivalTime }} 到达</text>
+          <button v-if="writable()" size="mini" @click="reviewTicket(ticket,ticket.id)">编辑</button>
+        </view>
+        <view v-if="writable()" class="row"><button @click="newTicket('outbound')">＋ 填去程</button><button @click="newTicket('return')">＋ 填返程</button></view>
+      </view>
       <view class="card"
         ><view class="row between"
           ><text class="subtitle">这一路的安排</text
@@ -112,7 +127,7 @@
               {{ event.done ? "取消打卡" : "打卡" }}
             </button></view
           ><text class="muted">{{ event.place }}</text
-          ><text class="muted"
+          ><text v-if="!event.journeyLeg" class="muted"
             >停留 {{ event.durationMins || 60 }} 分钟 · 之后预留
             {{ event.bufferMins || 0 }} 分钟</text
           ><view class="body-text muted">{{ event.note }}</view
@@ -179,7 +194,7 @@
   </view>
 </template>
 <script setup>
-import { reactive, computed, ref } from "vue";
+import { reactive, computed, ref, watch } from "vue";
 import {
   onLoad,
   onShow,
@@ -206,16 +221,20 @@ import {
   pendingInvite,
   clearInvite,
 } from "../../api.js";
-import { validTripDates, tripPeriod } from "../../../../shared.js";
+import { tripPeriod } from "../../../../shared.js";
 import { shareInvitation } from "../../invites.js";
 import MomentEditor from "../../components/MomentEditor.vue";
 import BottomNav from "../../components/BottomNav.vue";
 import RecordEditor from "../../components/RecordEditor.vue";
 import StatusNotice from "../../components/StatusNotice.vue";
 import { uploadLocalTrip } from "../../files.js";
-import { tripDays, agendaIssues, eventTiming } from "../../../../planner.js";
+import { tripDays, agendaIssues, eventTiming, planningMode, planningModes, planningDateError, bothWant } from "../../../../planner.js";
+import { journeyLegs, ticketFields, parseRailNotice, ticketEvent, sameTicket, movedEventDate } from "../../../../tickets.js";
 const momentSource = ref(null);
 const agendaDate = ref("");
+watch(() => model.state?.trip.id, () => { agendaDate.value = ""; });
+const commonPlaces = computed(() => rows("place").filter(p => bothWant(p, model.state?.members || [])));
+const tickets = computed(() => rows("event").filter(e => e.journeyLeg).sort((a,b) => (a.date+a.time).localeCompare(b.date+b.time)));
 const days = computed(() =>
   [
     ...new Set([
@@ -286,23 +305,48 @@ async function run(fn) {
     notify(e.message);
   }
 }
+const planFields = [
+  f("planningMode","这趟想怎么安排","choices",true,planningModes),
+  f("place","大概去哪儿（选填）"),
+  f("startDate","出发日（日期待定可留空）","date"),
+  f("endDate","返程日（与出发日一起填）","date"),
+];
 function createTrip(local = false) {
   show(
     local ? "新建本机行程" : "新建旅行",
     [
       f("name", "你的昵称", "text", true),
-      f("title", "行程名称", "text", true),
-      f("place", "目的地（选填）"),
-      f("startDate", "出发日期（选填）", "date"),
-      f("endDate", "返程日期（选填）", "date"),
+      f("title", "行程名称（选填）"), ...planFields,
     ],
-    { name: model.auth?.user.name || "", place: "", startDate: "", endDate: "" },
+    { name: model.auth?.user.name || "", planningMode:"flexible", place: "", startDate: "", endDate: "" },
     async (value) => {
-      if (!validTripDates(value.startDate, value.endDate)) throw Error("返程日期不能早于出发日期");
+      const error = planningDateError(value);
+      if (error) throw Error(error);
+      value.title = value.title?.trim() || (value.place?.trim() ? value.place.trim()+"之旅" : "我们的旅行");
       await (local ? createLocal(value) : create(value));
       known.value = knownTrips();
     },
   );
+}
+function reviewTicket(initial,id) {
+  show("核对交通安排",ticketFields,initial,async form=>{
+    const value=ticketEvent(form);
+    if(rows("event").some(e=>e.id!==id && sameTicket(e,value))) throw Error("这张票已在行程中，可从「去程与返程」编辑");
+    if(id) await edit(id,value); else await add("event",{...value,done:false});
+    notify("已存入每日安排");
+  });
+}
+function newTicket(leg) {
+  const trip=model.state.trip.data;
+  reviewTicket({journeyLeg:leg,date:(leg==="return"?trip.endDate:trip.startDate) || ""});
+}
+function importTicket() {
+  show("导入车票通知", [f("journeyLeg","这段交通","select",true,journeyLegs), f("notice","粘贴单程车票文字（仅在本机识别）","textarea",true)],
+    {journeyLeg:"outbound"}, form=>{
+      const value=parseRailNotice(form.notice,model.state.trip.data);
+      reviewTicket({...value,journeyLeg:form.journeyLeg});
+      return false;
+    });
 }
 function joinTrip(code = "") {
   show(
@@ -340,8 +384,8 @@ function addEvent() {
     "添加安排",
     eventFields,
     {
-      date: model.state.trip.data.startDate || day(),
-      time: "09:00",
+      date: agendaDate.value || model.state.trip.data.startDate || "",
+      time: "",
       durationMins: 60,
       bufferMins: 0,
       type: "游玩",
@@ -350,6 +394,7 @@ function addEvent() {
   );
 }
 function editEvent(event) {
+  if (event.journeyLeg) return reviewTicket(event,event.id);
   show(
     "编辑安排",
     eventFields,
@@ -362,14 +407,14 @@ function editEvent(event) {
   );
 }
 function moveDay() {
-  const selected = events.value.map((e) => e.id);
+  const selected = events.value.slice();
   show(
     "移动当天 " + selected.length + " 个安排",
     [f("date", "移到日期", "date", true)],
     { date: agendaDate.value },
     async (value) => {
       const { date } = eventTiming(value);
-      for (const id of selected) await edit(id, { date });
+      for (const event of selected) await edit(event.id, movedEventDate(event,date));
       agendaDate.value = date;
     },
   );
@@ -392,14 +437,14 @@ function editTrip() {
     "编辑行程",
     [
       f("title", "行程名称", "text", true),
-      f("place", "目的地（选填）"),
-      f("startDate", "出发日期（选填）", "date"),
-      f("endDate", "返程日期（选填）", "date"),
+      ...planFields,
     ],
-    model.state.trip.data,
+    { ...model.state.trip.data, planningMode: planningMode(model.state.trip.data) },
     async (value) => {
-      if (!validTripDates(value.startDate, value.endDate)) throw Error("返程日期不能早于出发日期");
-      await settings(value);
+      const error = planningDateError(value, model.state.trip.data);
+      if (error) throw Error(error);
+      const patch = Object.fromEntries(["title", ...planFields.map(field=>field.key)].map(key=>[key,value[key] || ""]));
+      await settings(patch);
     },
   );
 }
@@ -432,8 +477,8 @@ function invite() {
       model.state.trip.code,
   });
 }
-const tool = (feature) =>
-  uni.navigateTo({ url: "/pages/tools/index?feature=" + feature });
+const tool = (feature, query = "") =>
+  uni.navigateTo({ url: "/pages/tools/index?feature=" + feature + (query ? "&"+query : "") });
 async function weather() {
   await run(async () => {
     forecast.value = await request(

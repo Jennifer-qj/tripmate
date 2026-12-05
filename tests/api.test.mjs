@@ -51,6 +51,29 @@ test('candidate scheduling is idempotent, trash recovery checks role and version
   const feed=(await api('/posts','GET',null,friend.token)).body.posts.find(p=>p.id===post.id);
   assert.equal(feed.data.route[0].name,'清晖园');assert.equal(feed.data.route[0].votes,undefined);assert.equal(feed.data.route[0].sourceURL,undefined);
 });
+test('planning mode and confirmed transport survive an invitation, reload and mode changes', async () => {
+  const owner=(await api('/session','POST',{name:'规划测试'})).body;
+  const friend=(await api('/session','POST',{name:'同行测试'})).body;
+  const draft={title:'双模式验证',planningMode:'flexible'};
+  assert.equal((await api('/trips','POST',{...draft,startDate:'2026-12-10'},owner.token)).status,400);
+  const state=(await api('/trips','POST',draft,owner.token)).body;
+  assert.equal(state.trip.data.planningMode,'flexible');
+  const room='/trips/'+state.trip.id;
+  await api('/join','POST',{code:state.trip.code},friend.token);
+  const patch={startDate:'2026-12-10',endDate:'2026-12-11',planningMode:'detailed'};
+  assert.equal((await api(room,'PATCH',{version:state.trip.version,patch},owner.token)).status,200);
+  const id=crypto.randomUUID(), ticket={journeyLeg:'return',date:'2026-12-11',time:'08:00',train:'G123',type:'交通',title:'返程 · G123'};
+  assert.equal((await api(room+'/records','POST',{kind:'event',id,data:{...ticket,time:'25:30'}},friend.token)).status,400);
+  assert.equal((await api(room+'/records','POST',{kind:'event',id,data:ticket},friend.token)).status,200);
+  const reopened=(await api(room,'GET',null,owner.token)).body;
+  assert.equal(reopened.trip.data.planningMode,'detailed');
+  assert.equal(reopened.records.find(row=>row.id===id).data.time,'08:00');
+  await api(room,'PATCH',{version:reopened.trip.version,patch:{planningMode:'flexible'}},owner.token);
+  const sameTrip=(await api(room,'GET',null,friend.token)).body;
+  assert.equal(sameTrip.trip.data.planningMode,'flexible');
+  assert.equal(sameTrip.trip.code,state.trip.code);
+  assert.equal(sameTrip.records.filter(row=>row.id===id).length,1);
+});
 after(async () => {
   const exit = new Promise(resolve=>service.once('exit',resolve));
   service.kill(); await exit;

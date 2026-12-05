@@ -149,7 +149,7 @@
               }}
             </button></view
           ><view class="row" style="margin-top: 14px"
-            ><button @click="openMap(place)">地图</button
+            ><button @click="openMap(place)">查看地图</button
             ><button v-if="writable()" @click="placeEvent(place)">
               {{ scheduled(place) ? "调整安排" : "安排进某一天" }}</button
             ><button
@@ -425,7 +425,7 @@ import {
 } from "../../files.js";
 import { settlement } from "../../../../shared.js";
 import {
-  placeStage,
+  placeStage, amapLink, amapPin, bothWant,
   parsePlaceLines,
   eventTiming,
 } from "../../../../planner.js";
@@ -448,6 +448,7 @@ const routeFilter = ref("all"),
   trashRows = ref([]);
 const routeStages = [
   { value: "all", label: "全部" },
+  { value: "mutual", label: "共同想去" },
   { value: "pending", label: "待规划" },
   { value: "planned", label: "已安排" },
   { value: "reserve", label: "备选" },
@@ -523,7 +524,7 @@ const entries = computed(() => {
       .filter(
         (p) =>
           routeFilter.value === "all" ||
-          placeStage(p, rows("event")) === routeFilter.value,
+          (routeFilter.value === "mutual" ? bothWant(p,model.state.members) : placeStage(p, rows("event")) === routeFilter.value),
       );
   if (feature.value === "chat")
     return list.sort((a, b) => (a.at || "").localeCompare(b.at || ""));
@@ -611,8 +612,7 @@ function recordEditor(record, preset = {}) {
       ),
       f("address", "地址或搜索词"),
       f("sourceURL", "来源链接（可选）"),
-      f("lat", "纬度（可选）"),
-      f("lng", "经度（可选）"),
+      f("mapURL", "高德地点分享链接（选填）"),
       f("note", "备注", "textarea"),
     ],
     expense: [
@@ -694,22 +694,9 @@ function recordEditor(record, preset = {}) {
           .map((field) => [field.key, form[field.key]]),
       );
       if (type === "place") {
-        if (
-          (form.lat !== "" && form.lat !== undefined) ||
-          (form.lng !== "" && form.lng !== undefined)
-        ) {
-          next.lat = Number(form.lat);
-          next.lng = Number(form.lng);
-          if (
-            !Number.isFinite(next.lat) ||
-            !Number.isFinite(next.lng) ||
-            Math.abs(next.lat) > 90 ||
-            Math.abs(next.lng) > 180
-          )
-            throw Error("坐标不正确");
-        } else {
-          next.lat = record ? null : undefined;
-          next.lng = record ? null : undefined;
+        next.mapURL = amapPin(form.mapURL);
+        if (!record && Number.isFinite(preset.lat) && Number.isFinite(preset.lng)) {
+          Object.assign(next,{lat:preset.lat,lng:preset.lng,coordType:"gcj02"});
         }
         next.order = value.order ?? rows("place").length;
       }
@@ -796,8 +783,8 @@ function eventForm(initial, save) {
       ),
     ],
     {
-      date: model.state.trip.data.startDate || day(),
-      time: "09:00",
+      date: model.state.trip.data.startDate || "",
+      time: "",
       durationMins: 60,
       bufferMins: 0,
       type: "游玩",
@@ -942,26 +929,23 @@ function openLink(url) {
 }
 function openMap(place) {
   // #ifdef MP-WEIXIN
-  if (Number.isFinite(place.lat) && Number.isFinite(place.lng)) {
-    uni.openLocation({
-      latitude: place.lat,
-      longitude: place.lng,
-      name: place.name,
-      address: place.address,
-    });
+  if (place.coordType==="gcj02" && Number.isFinite(place.lat) && Number.isFinite(place.lng)) {
+    uni.openLocation({ latitude:place.lat, longitude:place.lng, name:place.name, address:place.address });
     return;
   }
-  uni.showModal({
-    title: "补充地点坐标",
-    content: "请先在编辑地点中填写纬度、经度，以打开微信地图。",
-    showCancel: false,
+  uni.showActionSheet({
+    itemList:["复制高德地点链接","在微信地图中选地点"],
+    success: async result => {
+      if (result.tapIndex===0) return openLink(amapLink(place,model.state.trip.data.place));
+      try {
+        const point=await uni.chooseLocation();
+        await uni.openLocation({latitude:point.latitude,longitude:point.longitude,name:point.name,address:point.address});
+      } catch { /* Closing the map returns to the itinerary. */ }
+    },
   });
   // #endif
   // #ifdef H5
-  openLink(
-    "https://www.google.com/maps/search/?api=1&query=" +
-      encodeURIComponent(place.address || place.name),
-  );
+  openLink(amapLink(place,model.state.trip.data.place,model.state.trip.data.travelMode));
   // #endif
 }
 function budget() {
@@ -1165,6 +1149,10 @@ async function importPlace(place) {
 }
 onLoad((query) => {
   feature.value = titles[query.feature] ? query.feature : "chat";
+  if (feature.value === "route") {
+    routeFilter.value = query.filter === "mutual" ? "mutual" : "all";
+    if (query.add && writable()) recordEditor();
+  }
   if (feature.value === "assistant") assistantOpen.value = true;
   if (feature.value === "trash" && model.state) refreshTrash();
 });

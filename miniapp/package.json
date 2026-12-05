@@ -1,6 +1,6 @@
 {
   "name": "tripmate-miniapp",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "scripts": {
     "dev:mp-weixin": "uni -p mp-weixin",

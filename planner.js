@@ -4,6 +4,54 @@ export const validDate = (value) =>
   /^\d{4}-\d{2}-\d{2}$/.test(value) &&
   !Number.isNaN(Date.parse(value + "T00:00:00Z")) &&
   new Date(value + "T00:00:00Z").toISOString().slice(0, 10) === value;
+
+export const planningModes = [
+  { value: "flexible", label: "先攒想法", hint: "先约人，把想去的地方放在一起挑。" },
+  { value: "detailed", label: "按天细排", hint: "从每日安排开始，排好每一站。" },
+];
+
+export function planningMode(trip = {}) {
+  return planningModes.some(mode => mode.value === trip.planningMode) ? trip.planningMode : (trip.startDate || trip.endDate ? "detailed" : "flexible");
+}
+
+export function planningDateError(trip, previous = {}) {
+  const { startDate = "", endDate = "" } = trip;
+  if (!planningModes.some((mode) => mode.value === trip.planningMode)) return "请选择规划方式";
+  if (startDate && !validDate(startDate) || endDate && !validDate(endDate)) return "请选择有效日期";
+  if (startDate && endDate && startDate > endDate) return "返程日期不能早于出发日期";
+  if (Boolean(startDate) !== Boolean(endDate) &&
+      (startDate !== (previous.startDate || "") || endDate !== (previous.endDate || ""))) {
+    return "请同时选择出发日和返程日，也可以两项都留空";
+  }
+  return "";
+}
+
+export function bothWant(place, members) {
+  return members.filter((member) => place.votes?.[member.id] === "want").length >= 2;
+}
+
+// Only official map hosts are accepted as a shared pin. No third-party URL is fetched.
+export function amapPin(value) {
+  if (!value?.trim()) return "";
+  const candidate = value.trim().match(/https:\/\/[a-z\d.-]+\/[^\s<>"'，。；）】]*/i)?.[0];
+  if (!candidate || !/^https:\/\/(?:(?:surl|uri|www|m|ditu)\.)?amap\.com\//i.test(candidate))
+    throw Error("请粘贴高德地图的地点分享链接，或留空按名称搜索");
+  return candidate;
+}
+
+export function amapLink(place, city = "", travelMode = "walking") {
+  if (place.mapURL) {
+    try { return amapPin(place.mapURL); } catch { /* Older imported links may be invalid. */ }
+  }
+  const enc = encodeURIComponent;
+  const name = String(place.name || place.address || "").trim();
+  if (place.coordType === "gcj02" && Number.isFinite(place.lat) && Number.isFinite(place.lng)) {
+    const mode = { walking: "walk", driving: "car", transit: "bus" }[travelMode] || "walk";
+    return "https://uri.amap.com/navigation?to=" + place.lng + "," + place.lat + "," + enc(name) + "&mode=" + mode + "&src=Tripmate&callnative=0";
+  }
+  const keyword = [name, place.address].filter((x, i, values) => x && values.indexOf(x) === i).join(" ");
+  return "https://uri.amap.com/search?keyword=" + enc(keyword) + (city ? "&city=" + enc(city) : "") + "&view=list&src=Tripmate&callnative=0";
+}
 export function tripDays(trip) {
   if (
     !validDate(trip.startDate) ||
@@ -60,7 +108,7 @@ export function agendaIssues(trip, events) {
     }
     if (
       (validDate(trip.startDate) && timing.date < trip.startDate) ||
-      (validDate(trip.endDate) && timing.date > trip.endDate)
+      (validDate(trip.endDate) && (event.arrivalDate || timing.date) > trip.endDate)
     )
       issues.push({
         type: "outside",
@@ -80,7 +128,9 @@ export function agendaIssues(trip, events) {
       id: event.id,
       title: event.title,
       start,
-      end: start + (timing.durationMins + timing.bufferMins) * 60000,
+      end: event.journeyLeg
+        ? (event.arrivalDate && event.arrivalTime ? Date.parse(event.arrivalDate + "T" + event.arrivalTime + ":00Z") : start)
+        : start + (timing.durationMins + timing.bufferMins) * 60000,
     });
   }
   intervals.sort((a, b) => a.start - b.start);

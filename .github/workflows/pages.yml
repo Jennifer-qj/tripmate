@@ -44,7 +44,7 @@ jobs:
       - name: Prepare public assets
         run: |
           mkdir -p public-site
-          cp index.html connection.html connection.js styles.css app.js store.js shared.js backup.js planner.js memories.js sw.js manifest.webmanifest public-site/
+          cp index.html connection.html connection.js styles.css app.js store.js shared.js backup.js planner.js tickets.js memories.js sw.js manifest.webmanifest public-site/
           node server/write-pages-config.mjs public-site/config.js
           cp -R icons public-site/icons
           cp -R miniapp/dist/build/h5 public-site/mobile

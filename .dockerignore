@@ -10,6 +10,7 @@
 !shared.js
 !backup.js
 !planner.js
+!tickets.js
 !memories.js
 !config.js
 !sw.js

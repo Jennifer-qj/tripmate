@@ -153,7 +153,7 @@ export async function createLocal(info) {
     local: true,
     trip: {
       id: await newId(),
-      data: { ...info, budgetCents: 0, style: "relaxed" },
+      data: { ...info, budgetCents: 0, style: info.style || "relaxed" },
       version: 1,
     },
     self: member,

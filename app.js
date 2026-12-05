@@ -1,12 +1,13 @@
 import * as store from './store.js';
 import { CLOUD_ORIGIN } from './config.js';
-import { validTripDates, tripPeriod, uid, categoryTemplates, settlement, packingSuggestions, scheduleDraft } from './shared.js';
+import { tripPeriod, uid, categoryTemplates, settlement, packingSuggestions, scheduleDraft } from './shared.js';
 import { parseBackup, MAX_BACKUP_BYTES } from './backup.js';
 import { datedMoments, momentContext, momentNote, credit, memoryDocument, momentDraftKey } from './memories.js';
-import { tripDays, agendaIssues, eventTiming, placeStage, parsePlaceLines } from './planner.js';
+import { tripDays, agendaIssues, eventTiming, placeStage, parsePlaceLines, planningModes, planningMode, planningDateError, bothWant, amapPin, amapLink } from './planner.js';
 
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[c]);
+import { journeyLegs, ticketFields, parseRailNotice, ticketEvent, sameTicket, movedEventDate } from './tickets.js';
 const money = cents => '¥' + (Number(cents || 0) / 100).toFixed(2);
 const now = () => new Date().toISOString();
 const today = () => new Date().toLocaleDateString('en-CA');
@@ -62,7 +63,8 @@ $('#editor').onsubmit = async event => {
   event.preventDefault();
   if (!formSave) return;
   const submit = $('#editorSave'); submit.disabled = true; $('#formError').textContent = '';
-  try { await formSave(new FormData(event.target)); closeDialogs(); render(); }
+  const save = formSave;
+  try { await save(new FormData(event.target)); if (formSave === save) { closeDialogs(); render(); } }
   catch (error) { $('#formError').textContent = error.message; }
   finally { submit.disabled = false; }
 };
@@ -88,17 +90,25 @@ function tripChoices() {
 function legacyChoices() {
   return store.legacyTrips().map(t => `<div class="notice">发现旧版清单，含 ${t.items.length} 件物品。${button('legacy', '恢复这份清单', t.key)}</div>`).join('');
 }
+function planningFields(trip = {}) {
+  const mode = planningMode(trip);
+  const options = planningModes.map(m => '<label class="mode-choice"><input type="radio" name="planningMode" value="'+m.value+'" '+(mode===m.value?'checked':'')+'><span><strong>'+m.label+'</strong><small>'+m.hint+'</small></span></label>').join('');
+  return '<fieldset class="plan-options"><legend>这趟想怎么安排</legend><div>'+options+'</div></fieldset>'+
+    field('place','大概去哪儿（选填）','text',trip.place || '')+
+    '<div class="split">'+field('startDate','出发日','date',trip.startDate || '')+field('endDate','返程日','date',trip.endDate || '')+'</div><p class="form-hint">日期待定时可留空。确定后填首尾两天，当天往返可选同一天。</p>';
+}
 function tripForm(local = false, copiedRecords) {
   showForm(local ? '新建本机行程' : '新建云端行程',
     field('nickname','你的昵称','text',store.identity()?.name || '',[],true) +
-    field('title','这次旅行叫什么','text','',[],true) +
-    field('place','目的地（选填）') +
-    '<div class="split">' + field('startDate','出发日期（选填）','date') + field('endDate','返程日期（选填）','date') + '</div>' +
-    field('style','出行节奏','select','relaxed',[['relaxed','慢慢逛'],['active','安排充实一点']]) +
+    field('title','行程名称（选填）') + planningFields() +
+    '<details class="form-advanced"><summary>出行节奏</summary>'+field('style','安排行程时','select','relaxed',[['relaxed','慢慢逛'],['active','安排充实一点']])+'</details>' +
     (local ? '<p class="form-hint">保存在当前设备。之后可从“我的”上传为云端行程。</p>' : '<a href="connection.html" target="_blank" rel="noopener noreferrer" id="createCheck" hidden>检测此手机的连接</a>'),
     async f => {
-      if (!validTripDates(f.get('startDate'), f.get('endDate'))) throw Error('返程日期不能早于出发日期');
-      try { await store.createTrip(Object.fromEntries(f), local, copiedRecords); }
+      const values = Object.fromEntries(f);
+      const error = planningDateError(values);
+      if (error) throw Error(error);
+      values.title = values.title.trim() || (values.place.trim() ? values.place.trim()+'之旅' : '我们的旅行');
+      try { await store.createTrip(values, local, copiedRecords); }
       catch (error) {
         if (!local && (error.offline || error.unexpectedResponse || error.status >= 500)) $('#createCheck').hidden = false;
         throw error;
@@ -142,26 +152,53 @@ function preparation() {
 function home() {
   const trip = store.state.trip.data, progress = preparation();
   const difference = trip.startDate ? Math.ceil((new Date(trip.startDate + 'T00:00:00') - new Date().setHours(0,0,0,0)) / 86400000) : null;
-  const timing = difference === null ? '选一个出发日期' : difference > 0 ? `还有 ${difference} 天出发` : difference === 0 ? '今天出发' : '把路上的时刻记下来';
+  const timing = difference === null ? '日期待定' : difference > 0 ? `还有 ${difference} 天出发` : difference === 0 ? '今天出发' : '把路上的时刻记下来';
   const events = store.list('event').sort((a,b) => ((a.date||'') + (a.time||'')).localeCompare((b.date||'') + (b.time||''))).filter(e=>!agendaDate || e.date===agendaDate);
   const groups = events.reduce((days, event) => {
     const day = event.date || '待定日期';
     (days[day] ||= []).push(event);
     return days;
   }, Object.create(null));
-  return `<section class="hero"><div class="hero-copy"><div class="eyebrow">${timing}</div><h1>${esc(trip.title)}</h1><div class="meta"><span>⌖ ${esc(trip.place || '目的地待定')}</span><span>${esc(tripPeriod(trip.startDate, trip.endDate))}</span><span>${store.state.members.length} 位同行人</span></div><div class="actions" style="margin-top:20px">${button('moment','记一刻','','button write-action')}${button('go-memory','旅行回忆册')}${button('tripSettings','编辑行程')}${button('go-chat','聊聊安排')}${button('go-route','看看路线')}</div></div><div class="hero-stamp"><strong>${progress.percent}%</strong><span>行李已确认</span><div class="progress"><i style="width:${progress.percent}%"></i></div><small>${progress.ready} / ${progress.total} 项</small></div></section>
-  ${agendaPanel()}<div class="grid two"><section class="card"><div class="section-heading"><h2>这一路的安排</h2>${button('add-event','＋ 添加安排','','button small write-action')}</div>${events.length ? Object.entries(groups).map(([day, entries]) => `<div class="timeline-day">${esc(day)}</div>${entries.map(e => `<article class="timeline-item ${e.done ? 'done':''}"><span class="time">${esc(e.time)}</span><div class="event-copy"><h3>${esc(e.title)}</h3><p>${esc(e.place)} ${e.type ? ' · ' + esc(e.type) : ''}</p>${e.note ? `<p>${esc(e.note)}</p>` : ''}${e.place ? `<a target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(e.place)}">在地图查看地点</a>` : ''}</div><div class="inline-actions write-action">${button('checkin',e.done?'取消打卡':'打卡',e.id,'')}${button('eventMoment','记下这一站',e.id,'')}${button('edit-event','编辑',e.id,'')}${button('remove','删除',e.id,'remove')}</div></article>`).join('')}`).join('') : empty('先记下第一个安排','车次、集合时间、饭店和酒店都可以放进来。')}</section>
+  return `<section class="hero"><div class="hero-copy"><div class="eyebrow">${timing}</div><h1>${esc(trip.title)}</h1><div class="meta"><span>⌖ ${esc(trip.place || '目的地待定')}</span><span>${esc(tripPeriod(trip.startDate, trip.endDate))}</span><span>${store.state.members.length} 位同行人</span></div><div class="actions" style="margin-top:20px">${button('moment','记一刻','','button write-action')}${button('go-memory','旅行回忆册')}${store.state.self.role==='owner'?button('tripSettings','编辑行程 · '+planningModes.find(m=>m.value===planningMode(trip)).label):''}${button('go-chat','聊聊安排')}${button('go-route','看看路线')}</div></div><div class="hero-stamp"><strong>${progress.percent}%</strong><span>行李已确认</span><div class="progress"><i style="width:${progress.percent}%"></i></div><small>${progress.ready} / ${progress.total} 项</small></div></section>
+  ${planningMode(trip)==='flexible'?wishPanel():''}${agendaPanel()}${ticketsPanel()}<div class="grid two"><section class="card"><div class="section-heading"><h2>这一路的安排</h2>${button('add-event','＋ 添加安排','','button small write-action')}</div>${events.length ? Object.entries(groups).map(([day, entries]) => `<div class="timeline-day">${esc(day)}</div>${entries.map(e => `<article class="timeline-item ${e.done ? 'done':''}"><span class="time">${esc(e.time)}</span><div class="event-copy"><h3>${esc(e.title)}</h3><p>${esc(e.place)} ${e.type ? ' · ' + esc(e.type) : ''}</p>${e.note ? `<p>${esc(e.note)}</p>` : ''}${e.place ? `<a target="_blank" rel="noopener" href="${esc(amapLink(store.list('place').find(p=>p.id===e.sourcePlaceId)||{name:e.place},trip.place,trip.travelMode))}">在高德查看地点</a>` : ''}</div><div class="inline-actions write-action">${button('checkin',e.done?'取消打卡':'打卡',e.id,'')}${button('eventMoment','记下这一站',e.id,'')}${button('edit-event','编辑',e.id,'')}${button('remove','删除',e.id,'remove')}</div></article>`).join('')}`).join('') : empty('先记下第一个安排','车次、集合时间、饭店和酒店都可以放进来。')}</section>
   <aside class="stack"><section class="card"><div class="section-heading"><h3>目的地天气</h3>${button('weather','查看未来四天','','quiet')}</div>${weatherHTML()}</section><section class="card"><div class="section-heading"><h3>这趟一起去的人</h3>${button('members','管理','','quiet')}</div>${store.state.members.map(m=>`<div class="member-row"><span>${esc(m.name)} ${m.id===store.state.self.id?'<small>我</small>':''}</span><small>${({owner:'发起人',editor:'可编辑',viewer:'只读'})[m.role]}</small></div>`).join('')}${button('add-member','＋ 添加成员','','quiet write-action')}</section><section class="card"><h3>随手记一笔</h3><p class="form-hint">把眼前的小事留下来。</p><div class="actions">${button('add-note','写随记','','button secondary small write-action')}${button('add-expense','记花费','','button secondary small write-action')}</div></section></aside></div>`;
+}
+function wishPanel() {
+  const places=store.list('place'), common=places.filter(p=>bothWant(p,store.state.members));
+  return '<section class="card wish-panel"><div><h2>我们想去哪儿</h2><p>'+ (places.length? '已收下 '+places.length+' 个地方'+(common.length?'，有 '+common.length+' 个至少两个人都想去。':'。同行人可以各自点「想去」。'):'先记一个店名、一条街，或一个想去的城市。')+'</p></div><div class="actions">'+button('add-place','记个地点','','button write-action')+button('go-route','全部地点')+(common.length?button('mutualPlaces','看看共同想去的地方'):'')+'</div></section>';
+}
+function ticketsPanel() {
+  const tickets=store.list('event').filter(e=>e.journeyLeg).sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
+  return '<section class="card travel-tickets"><div class="row-between"><h2>去程与返程</h2>'+button('ticketImport','粘贴车票通知','','button secondary small write-action')+'</div>'+
+    (tickets.length?tickets.map(e=>'<div class="ticket-row"><div><strong>'+esc(e.title)+'</strong><p>'+esc(e.date+' '+e.time)+' 出发'+(e.arrivalTime?' · '+esc(e.arrivalDate+' '+e.arrivalTime)+' 到达':'')+'</p></div>'+button('ticketEdit','编辑',e.id,'quiet write-action')+'</div>').join(''):'<p class="form-hint">买好票后，在这里补开车时间和车站。</p>')+
+    '<div class="actions write-action">'+button('ticketNew','＋ 填去程','outbound','quiet')+button('ticketNew','＋ 填返程','return','quiet')+'</div></section>';
+}
+function ticketForm(initial, id = '') {
+  const fields=ticketFields.map(f=>field(f.key,f.label,f.type,initial[f.key]||'',(f.options||[]).map(o=>[o.value,o.label]),f.required)).join('');
+  showForm('核对交通安排', fields, async form => {
+    const value=ticketEvent(Object.fromEntries(form));
+    if(store.list('event').some(e=>e.id!==id && sameTicket(e,value))) throw Error('这张票已在行程中，可从「去程与返程」编辑');
+    if(id) await store.edit(id,value); else await store.add('event',{...value,done:false});
+    toast('已存入每日安排');
+  },'保存到行程');
+}
+function ticketImport() {
+  showForm('导入车票通知',field('journeyLeg','这段交通','select','outbound',journeyLegs.map(o=>[o.value,o.label]))+
+    field('notice','粘贴 12306 的单程购票通知或车票文字','textarea','',[],true)+
+    '<p class="form-hint">在本机识别，只把核对后的乘车信息分享给同行人。</p>',form=>{
+      const parsed=parseRailNotice(form.get('notice'),store.state.trip.data);
+      ticketForm({...parsed,journeyLeg:form.get('journeyLeg')});
+    },'识别并核对');
 }
 function agendaPanel() {
   const all=store.list('event'), issues=agendaIssues(store.state.trip.data,all);
   const days=[...new Set([...tripDays(store.state.trip.data),...all.map(e=>e.date).filter(Boolean)])].sort();
-  return `<section class="card agenda-panel"><div class="row-between"><h2>按天安排</h2><div class="actions">${button('go-route','从待规划地点中选')}${agendaDate&&all.some(e=>e.date===agendaDate)?button('moveAgendaDay','移动这一天的安排','','quiet write-action'):''}</div></div><div class="day-tabs">${button('agendaDay','全部日期','','chip '+(!agendaDate?'active':''))}${days.map(day=>button('agendaDay',esc(day.slice(5)),day,'chip '+(agendaDate===day?'active':''))).join('')}</div><p class="form-hint">未填写停留时长的旧安排按 60 分钟检查。预留时间由你填写，不代表实际导航耗时。</p>${issues.length?`<div class="notice warning" role="status"><strong>${issues.length} 项安排提醒</strong>${issues.slice(0,4).map(i=>`<p>${esc(i.message)}</p>`).join('')}${issues.length>4?button('agendaWarnings','查看全部提醒','','quiet'):''}</div>`:'<p class="form-hint">当前没有发现时间重叠或日期问题。</p>'}</section>`;
+  return `<section class="card agenda-panel"><div class="row-between"><h2>按天安排</h2><div class="actions">${button('add-event',agendaDate?'添加当天安排':'添加安排','','button small write-action')}${button('go-route','从待规划地点中选')}${agendaDate&&all.some(e=>e.date===agendaDate)?button('moveAgendaDay','移动这一天的安排','','quiet write-action'):''}</div></div><div class="day-tabs">${button('agendaDay','全部日期','','chip '+(!agendaDate?'active':''))}${days.map(day=>button('agendaDay',esc(day.slice(5)),day,'chip '+(agendaDate===day?'active':''))).join('')}</div>${!days.length&&store.state.self.role==='owner'?button('tripSettings','定出发日和返程日','','quiet'):''}${issues.length?`<div class="notice warning" role="status"><strong>${issues.length} 项安排提醒</strong>${issues.slice(0,4).map(i=>`<p>${esc(i.message)}</p>`).join('')}${issues.length>4?button('agendaWarnings','查看全部提醒','','quiet'):''}</div>`:''}</section>`;
 }
 function planPlaceForm(id) {
   const place=store.list('place').find(p=>p.id===id), existing=store.list('event').find(e=>e.sourcePlaceId===id);
   if(!place)throw Error('地点已被移除');
-  showForm('安排“'+place.name+'”',field('date','日期','date',existing?.date||store.state.trip.data.startDate||today(),[],true)+field('time','开始时间','time',existing?.time||'09:00')+field('durationMins','停留时长（分钟）','number',existing?.durationMins||60,[],true)+field('bufferMins','之后预留时间（分钟）','number',existing?.bufferMins||0),async f=>{
+  showForm('安排“'+place.name+'”',field('date','日期','date',existing?.date||agendaDate||store.state.trip.data.startDate||'',[],true)+field('time','开始时间','time',existing?.time||'')+field('durationMins','停留时长（分钟）','number',existing?.durationMins||60,[],true)+field('bufferMins','之后预留时间（分钟）','number',existing?.bufferMins||0),async f=>{
     const value=eventTiming(Object.fromEntries(f));await store.planPlace(id,value);agendaDate=value.date;nav('home');toast('已安排，可在时间线调整');
   });
 }
@@ -185,13 +222,13 @@ function batchPlaces() {
 }
 function places() {
   const all=store.list('place').sort((a,b)=>(a.order||0)-(b.order||0)), events=store.list('event');
-  const entries=all.filter(p=>placeFilter==='all'||placeStage(p,events)===placeFilter), stages=[['all','全部'],['pending','待规划'],['planned','已安排'],['reserve','备选']];
-  const routePlaces=all.filter(p=>!p.reserve),point=all.find(p=>Number.isFinite(p.lat)&&Number.isFinite(p.lng));
+  const entries=all.filter(p=>placeFilter==='all'||(placeFilter==='mutual'?bothWant(p,store.state.members):placeStage(p,events)===placeFilter)), stages=[['all','全部'],['mutual','共同想去'],['pending','待规划'],['planned','已安排'],['reserve','备选']];
+  const routePlaces=all.filter(p=>!p.reserve);
   const routeURL=routePlaces.length?'https://www.google.com/maps/dir/?api=1&destination='+encodeURIComponent(routePlaces.at(-1).address||routePlaces.at(-1).name)+'&travelmode='+encodeURIComponent(store.state.trip.data.travelMode||'walking')+(routePlaces.length>1?'&origin='+encodeURIComponent(routePlaces[0].address||routePlaces[0].name):'')+(routePlaces.length>2?'&waypoints='+encodeURIComponent(routePlaces.slice(1,-1).map(p=>p.address||p.name).join('|')):''):'';
-  return heading('一起想去的地方','先收集，再商量，确定后安排到某一天。',button('add-place','＋ 添加地点','','button write-action'))+`<div class="actions" style="margin-bottom:18px">${button('batchPlaces','批量整理地点')}${button('go-parse','AI 拆解攻略')}${button('go-home','查看每日安排')}${button('travelMode','出行方式')}${routeURL?`<a class="button secondary small" href="${esc(routeURL)}" target="_blank" rel="noopener">按顺序导航</a>`:''}</div><details class="card" style="margin-bottom:18px"><summary>地图预览与顺序</summary><p class="form-hint">在“全部”中可逐个调整地点顺序。地图预览显示首个填写了坐标的地点，实际道路导航请打开导航链接。</p>${point?`<iframe class="map" title="地点地图预览" loading="lazy" src="https://www.openstreetmap.org/export/embed.html?bbox=${point.lng-.03}%2C${point.lat-.02}%2C${point.lng+.03}%2C${point.lat+.02}&layer=mapnik&marker=${point.lat}%2C${point.lng}"></iframe><small>© OpenStreetMap contributors</small>`:'<p class="form-hint">填写坐标后可在此预览；每个地点也可直接打开地图搜索。</p>'}</details><div class="filters">${stages.map(([key,label])=>button('placeFilter',label,key,'chip '+(placeFilter===key?'active':''))).join('')}</div><div class="grid two">${entries.map(p=>{
+  return heading('一起想去的地方','先收集，再商量，确定后安排到某一天。',button('add-place','＋ 添加地点','','button write-action'))+`<div class="actions" style="margin-bottom:18px">${button('batchPlaces','批量整理地点')}${button('go-parse','AI 拆解攻略')}${button('go-home','查看每日安排')}${button('travelMode','出行方式')}</div>${routePlaces.length?`<details class="card map-stops"><summary>按顺序看地图</summary><ol>${routePlaces.map(p=>'<li><strong>'+esc(p.name)+'</strong><a href="'+esc(amapLink(p,store.state.trip.data.place,store.state.trip.data.travelMode))+'" rel="noopener" target="_blank">在高德打开</a></li>').join('')}</ol><a class="form-hint" href="${esc(routeURL)}" target="_blank" rel="noopener">在 Google 地图查看多站路线</a></details>`:''}<div class="filters">${stages.map(([key,label])=>button('placeFilter',label,key,'chip '+(placeFilter===key?'active':''))).join('')}</div><div class="grid two">${entries.map(p=>{
     const scheduled=events.find(e=>e.sourcePlaceId===p.id), vote=p.votes?.[store.state.self.id], source=safeURL(p.sourceURL);
     const choices=[['want','想去'],['maybe','都可以'],['skip','这次不去']];
-    return `<article class="card candidate" data-place-id="${p.id}"><div class="row-between"><span class="pill">${esc(p.category||'景点')}</span><span class="pill">${scheduled?'已安排':p.reserve?'备选':'待规划'}</span></div><h2>${esc(p.name)}</h2><p>${esc(p.address||'地址待补充')}</p>${p.note?`<p>${esc(p.note)}</p>`:''}${source?`<a href="${esc(source)}" rel="noopener" target="_blank">查看来源</a>`:''}<div class="vote-list">${choices.map(([choice,label])=>{const people=store.state.members.filter(m=>p.votes?.[m.id]===choice);return people.length?`<small>${label}：${esc(people.map(m=>m.name).join('、'))}</small>`:''}).join('')||'<small>同行人还没有填写想法</small>'}</div><div class="actions write-action">${choices.map(([choice,label])=>button('vote-'+choice,label,p.id,'chip '+(vote===choice?'active':''))).join('')}</div>${scheduled?`<p class="schedule-label">${esc(scheduled.date)} ${esc(scheduled.time||'时间待定')} · ${scheduled.durationMins||60} 分钟</p>`:''}<div class="actions" style="margin-top:14px">${button('placeEvent',scheduled?'调整日期与时间':'安排进某一天',p.id,'quiet write-action')}${button('reservePlace',scheduled?'撤回到待规划':p.reserve?'放回待规划':'先放备选',p.id,'quiet write-action')}<a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.address||p.name)}" target="_blank" rel="noopener">地图</a>${button('favoritePlace','收藏',p.id,'quiet')}${placeFilter==='all'?`<span class="inline-actions write-action">${all.indexOf(p)>0?button('placeUp','上移',p.id,'quiet'):''}${all.indexOf(p)<all.length-1?button('placeDown','下移',p.id,'quiet'):''}</span>`:''}${controls('place',p.id)}</div></article>`;
+    return `<article class="card candidate" data-place-id="${p.id}"><div class="row-between"><span class="pill">${esc(p.category||'景点')}</span><span class="pill">${scheduled?'已安排':p.reserve?'备选':'待规划'}</span></div><h2>${esc(p.name)}</h2><p>${esc(p.address||'地址待补充')}</p>${p.note?`<p>${esc(p.note)}</p>`:''}${source?`<a href="${esc(source)}" rel="noopener" target="_blank">查看来源</a>`:''}<div class="vote-list">${choices.map(([choice,label])=>{const people=store.state.members.filter(m=>p.votes?.[m.id]===choice);return people.length?`<small>${label}：${esc(people.map(m=>m.name).join('、'))}</small>`:''}).join('')||'<small>同行人还没有填写想法</small>'}</div><div class="actions write-action">${choices.map(([choice,label])=>button('vote-'+choice,label,p.id,'chip '+(vote===choice?'active':''))).join('')}</div>${scheduled?`<p class="schedule-label">${esc(scheduled.date)} ${esc(scheduled.time||'时间待定')} · ${scheduled.durationMins||60} 分钟</p>`:''}<div class="actions" style="margin-top:14px">${button('placeEvent',scheduled?'调整日期与时间':'安排进某一天',p.id,'quiet write-action')}${button('reservePlace',scheduled?'撤回到待规划':p.reserve?'放回待规划':'先放备选',p.id,'quiet write-action')}<a href="${esc(amapLink(p,store.state.trip.data.place,store.state.trip.data.travelMode))}" target="_blank" rel="noopener">在高德打开</a>${button('favoritePlace','收藏',p.id,'quiet')}${placeFilter==='all'?`<span class="inline-actions write-action">${all.indexOf(p)>0?button('placeUp','上移',p.id,'quiet'):''}${all.indexOf(p)<all.length-1?button('placeDown','下移',p.id,'quiet'):''}</span>`:''}${controls('place',p.id)}</div></article>`;
   }).join('')||'<section class="card">'+empty('这一组还没有地点','可以手动添加，或批量整理你收藏的地点。')+'</section>'}</div>`;
 }
 function weatherHTML() {
@@ -346,8 +383,9 @@ function editRecord(kind, id = '', defaults = {}) {
     transform = f => ({ ...Object.fromEntries(f), per: original.per || {}, assignee: original.assignee || '', status: original.status || 'todo', order: original.order ?? store.list('item').length });
   }
   if (kind === 'event') {
+    if (original.journeyLeg) return ticketForm(original,id);
     fields = field('title','安排名称','text',original.title||'',[],true) +
-      '<div class="split">' + field('date','日期','date',original.date||store.state.trip.data.startDate||today(),[],true) + field('time','时间','time',original.time||'09:00') + '</div>' +
+      '<div class="split">' + field('date','日期','date',original.date||agendaDate||store.state.trip.data.startDate||'',[],true) + field('time','时间','time',original.time||'') + '</div>' +
       field('type','类型','select',original.type||'游玩',['游玩','交通','美食','住宿','提醒']) +
       field('place','地点','text',original.place||'') + field('durationMins','停留时长（分钟）','number',original.durationMins??60,[],true)+field('bufferMins','之后预留时间（分钟）','number',original.bufferMins??0)+field('note','备注与备选安排','textarea',original.note||'');
     transform = f => ({ ...Object.fromEntries(f), ...eventTiming(Object.fromEntries(f)), done: original.done || false });
@@ -357,14 +395,11 @@ function editRecord(kind, id = '', defaults = {}) {
       field('category','类型','select',original.category||'景点',['景点','美食','住宿','交通']) +
       field('address','地址或地图搜索词','text',original.address||'') +
       field('sourceURL','来源链接（可选）','url',original.sourceURL||'') +
-      '<div class="split">' + field('lat','纬度（可选）','text',original.lat??'') + field('lng','经度（可选）','text',original.lng??'') + '</div>' +
+      field('mapURL','高德地点分享链接（选填）','text',original.mapURL||'') +
       field('note','备注','textarea',original.note||'');
     transform = f => {
       const value = Object.fromEntries(f);
-      if (value.lat || value.lng) {
-        value.lat=Number(value.lat);value.lng=Number(value.lng);
-        if (!Number.isFinite(value.lat)||!Number.isFinite(value.lng)||Math.abs(value.lat)>90||Math.abs(value.lng)>180) throw Error('请填写有效坐标');
-      } else { value.lat=id?null:undefined;value.lng=id?null:undefined; }
+      value.mapURL = amapPin(value.mapURL);
       value.order = original.order ?? store.list('place').length;
       return value;
     };
@@ -603,18 +638,21 @@ function exportCalendar() {
 function tripSettings() {
   if(store.state.self.role!=='owner')throw Error('请让行程发起人修改信息');
   const t=store.state.trip.data;
-  showForm('编辑这趟旅行',field('title','行程名称','text',t.title,[],true)+field('place','目的地','text',t.place)+
-    '<div class="split">'+field('startDate','出发日期（选填）','date',t.startDate)+field('endDate','返程日期（选填）','date',t.endDate)+'</div>'+
+  showForm('编辑这趟旅行',field('title','行程名称','text',t.title,[],true)+planningFields(t)+
     field('style','行程节奏','select',t.style||'relaxed',[['relaxed','慢慢逛'],['active','安排充实一点']]),async f=>{
-      if (!validTripDates(f.get('startDate'), f.get('endDate'))) throw Error('返程日期不能早于出发日期');
+      const error = planningDateError(Object.fromEntries(f),t);
+      if (error) throw Error(error);
       await store.settings(Object.fromEntries(f));
     });
 }
 
 const actions = {
+  ticketNew:leg=>ticketForm({journeyLeg:leg,date:(leg==='return'?store.state.trip.data.endDate:store.state.trip.data.startDate)||''}),
+  ticketEdit:id=>ticketForm(data(id),id), ticketImport,
+  mutualPlaces:()=>{placeFilter='mutual';nav('route');},
   agendaDay:day=>{agendaDate=day;render();},
   agendaWarnings:()=>showForm('安排提醒',agendaIssues(store.state.trip.data,store.list('event')).map(i=>`<p class="notice warning">${esc(i.message)}</p>`).join(''),null),
-  moveAgendaDay:()=>{const selected=store.list('event').filter(e=>e.date===agendaDate);showForm('移动这一天的 '+selected.length+' 个安排',field('date','移到日期','date',agendaDate,[],true),async f=>{const date=eventTiming({date:f.get('date')}).date;for(const row of selected)await store.edit(row.id,{date});agendaDate=date;});},
+  moveAgendaDay:()=>{const selected=store.list('event').filter(e=>e.date===agendaDate);showForm('移动这一天的 '+selected.length+' 个安排',field('date','移到日期','date',agendaDate,[],true),async f=>{const date=eventTiming({date:f.get('date')}).date;for(const row of selected)await store.edit(row.id,movedEventDate(row,date));agendaDate=date;});},
   placeFilter:value=>{placeFilter=value;render();},
   batchPlaces,
   'vote-want':id=>store.edit(id,{votes:{[store.state.self.id]:'want'}}),

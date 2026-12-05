@@ -13,6 +13,11 @@
           :aria-label="field.label"
           :maxlength="10000"
         />
+        <view v-else-if="field.type === 'choices'" class="mode-choices">
+          <button v-for="option in field.options" :key="option.value" :class="{ selected: form[field.key] === option.value }" @click="form[field.key] = option.value">
+            <text>{{ option.label }}</text><text class="muted">{{ option.hint }}</text>
+          </button>
+        </view>
         <picker
           v-else-if="field.type === 'select'"
           :range="field.options"
@@ -49,7 +54,7 @@
           :type="field.type === 'number' ? 'digit' : 'text'"
           :maxlength="500"
         />
-        <button v-if="field.type === 'date' && !field.required && form[field.key]" size="mini" @click="form[field.key] = ''">清除日期</button>
+        <button v-if="(field.type === 'date' || field.type === 'time') && !field.required && form[field.key]" size="mini" @click="form[field.key] = ''">清除</button>
       </view>
       <view v-if="attachment" class="field"
         ><button @click="chooseAttachment">
@@ -87,8 +92,8 @@ const chosenFile = ref(null),
   busy = ref(false),
   error = ref("");
 watch(
-  () => props.open,
-  (value) => {
+  () => [props.open, props.initial],
+  ([value]) => {
     if (value) {
       for (const key of Object.keys(form)) delete form[key];
       Object.assign(form, JSON.parse(JSON.stringify(props.initial || {})));
@@ -121,8 +126,8 @@ async function save() {
       if (field.required && !String(form[field.key] || "").trim())
         throw Error("请填写" + field.label);
     }
-    await props.onSave({ ...form }, chosenFile.value);
-    emit("close");
+    const finished = await props.onSave({ ...form }, chosenFile.value);
+    if (finished !== false) emit("close");
   } catch (e) {
     error.value = e.message;
   } finally {
@@ -131,6 +136,11 @@ async function save() {
 }
 </script>
 <style scoped>
+.mode-choices { display:flex; gap:8px; }
+.mode-choices button { flex:1; padding:10px; text-align:left; line-height:1.5; }
+.mode-choices button text { display:block; }
+.mode-choices button.selected { border-color:#346b52; background:#e8f3e8; color:#204732; }
+.mode-choices .muted { font-size:12px; margin-top:4px; }
 .check {
   display: flex;
   gap: 8px;
